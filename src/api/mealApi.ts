@@ -62,9 +62,13 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T;
 }
 
-export async function listApiTokens(): Promise<ApiToken[]> {
-  const data = await call<{ tokens: ApiToken[] }>("GET", "/api/api-tokens");
-  return data.tokens;
+/** サーバーで使える機能（段階導入。第1段階は書き込み・COOPとも false） */
+export type MealApiFeatures = { writes: boolean; coop: boolean };
+
+export async function listApiTokens(): Promise<{ tokens: ApiToken[]; features: MealApiFeatures }> {
+  const data = await call<{ tokens: ApiToken[]; features?: MealApiFeatures }>("GET", "/api/api-tokens");
+  // features が無い（古いサーバー）ときは、使えないものとして扱う
+  return { tokens: data.tokens, features: data.features ?? { writes: false, coop: false } };
 }
 
 /** 発行。戻り値の token（本体）はこの1回しか受け取れない */

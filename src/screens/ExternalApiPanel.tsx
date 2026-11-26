@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { View, Text, TouchableOpacity, TextInput, StyleSheet, ActivityIndicator, Alert, Switch } from "react-native";
 import { requireOptionalNativeModule } from "expo";
 import {
-  ApiToken, createApiToken, isMealApiConfigured, listApiTokens, revokeApiToken, updateApiToken,
+  ApiToken, createApiToken, isMealApiConfigured, listApiTokens, MealApiFeatures, revokeApiToken, updateApiToken,
 } from "../api/mealApi";
 import { enablePush, getPushPermission, PushPermission } from "../notifications/push";
 
@@ -37,6 +37,7 @@ function errorText(e: unknown): string {
 export function ExternalApiPanel() {
   const configured = isMealApiConfigured();
   const [tokens, setTokens] = useState<ApiToken[]>([]);
+  const [features, setFeatures] = useState<MealApiFeatures>({ writes: false, coop: false });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -52,7 +53,11 @@ export function ExternalApiPanel() {
   const reload = useCallback(async () => {
     if (!configured) return;
     setLoading(true); setError(null);
-    try { setTokens(await listApiTokens()); }
+    try {
+      const data = await listApiTokens();
+      setTokens(data.tokens);
+      setFeatures(data.features);
+    }
     catch (e) { setError("一覧を読み込めませんでした: " + errorText(e)); }
     finally { setLoading(false); }
   }, [configured]);
@@ -75,7 +80,7 @@ export function ExternalApiPanel() {
     if (!trimmed) return;
     setIssuing(true); setError(null); setCopyMsg(null);
     try {
-      const result = await createApiToken(trimmed, allowWrite);
+      const result = await createApiToken(trimmed, allowWrite && features.writes);
       setIssued({ name: trimmed, token: result.token });
       setName(""); setAllowWrite(false);
       await reload();
@@ -147,7 +152,9 @@ export function ExternalApiPanel() {
     <View style={{ marginTop: 20, gap: 8 }}>
       <Text style={st.sectionTitle}>🔗 外部連携（Museなど）</Text>
       <Text style={st.desc}>
-        AI（Muse など）から、献立・レシピ・保育園の献立・COOPの注文を見たり、献立やレシピを登録したりできるようにします。
+        AI（Muse など）から、献立・レシピ・保育園の献立を見られるようにします。
+        {features.writes ? "献立とレシピの登録・変更も許可できます。" : "献立・レシピの登録・変更は準備中です（今は見るだけ）。"}
+        {features.coop ? "COOPの注文も見られます。" : ""}
         連携先ごとにトークンを発行して、連携先の設定欄に入れてください。
       </Text>
 
@@ -190,13 +197,15 @@ export function ExternalApiPanel() {
             placeholderTextColor="#c9a88c"
             editable={!issuing}
           />
-          <View style={st.switchRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={st.switchLabel}>書き込みを許可する</Text>
-              <Text style={st.small}>オフ：見るだけ／オン：献立とレシピの登録・変更もできる（レシピの削除はできません）</Text>
+          {features.writes && (
+            <View style={st.switchRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={st.switchLabel}>書き込みを許可する</Text>
+                <Text style={st.small}>オフ：見るだけ／オン：献立とレシピの登録・変更もできる（レシピの削除はできません）</Text>
+              </View>
+              <Switch value={allowWrite} onValueChange={setAllowWrite} disabled={issuing} />
             </View>
-            <Switch value={allowWrite} onValueChange={setAllowWrite} disabled={issuing} />
-          </View>
+          )}
           <TouchableOpacity
             style={[st.primaryBtn, (!name.trim() || issuing) && st.btnDisabled]}
             onPress={handleIssue}
@@ -230,13 +239,18 @@ export function ExternalApiPanel() {
                 発行日 {formatDateTime(t.createdAt)}　最終利用 {t.lastUsedAt ? formatDateTime(t.lastUsedAt) : "未使用"}
               </Text>
               <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4 }}>
-                <Text style={st.switchLabel}>書き込みを許可</Text>
-                <Switch
-                  value={t.allowWrite}
-                  onValueChange={(v) => handleToggleWrite(t, v)}
-                  disabled={busyId !== null}
-                  style={{ marginLeft: 8 }}
-                />
+                {/* 書き込みを止めている間は、許可を外すことだけできる */}
+                {(features.writes || t.allowWrite) && (
+                  <>
+                    <Text style={st.switchLabel}>書き込みを許可</Text>
+                    <Switch
+                      value={t.allowWrite}
+                      onValueChange={(v) => handleToggleWrite(t, v)}
+                      disabled={busyId !== null || (!features.writes && !t.allowWrite)}
+                      style={{ marginLeft: 8 }}
+                    />
+                  </>
+                )}
                 <TouchableOpacity onPress={() => handleRevoke(t)} disabled={busyId !== null} style={{ marginLeft: "auto" }}>
                   <Text style={st.revokeText}>取り消す</Text>
                 </TouchableOpacity>
