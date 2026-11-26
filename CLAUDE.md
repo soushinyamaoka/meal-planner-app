@@ -84,10 +84,12 @@ meal-planner-app/
 │   ├── types/index.ts           ← 共通型定義
 │   ├── api/index.ts             ← レシピ検索・COOP API関数
 │   ├── api/notices.ts           ← お知らせ取得と検証
+│   ├── api/mealApi.ts           ← 外部連携API（meal-api）：トークンの管理・通知の端末（Firebaseのログインで呼ぶ）
+│   ├── notifications/push.ts    ← 外部連携の拒否の通知（expo-notifications。古いAPK向けに部品の有無を確かめてから読み込む）
 │   ├── config/coopConfig.ts     ← API設定の初期値とSecureStore
 │   ├── config/firebaseConfig.ts ← Firebase初期化
 │   ├── hooks/                    ← 認証・世帯・Firestore等の同期
-│   ├── screens/                  ← ログイン・世帯関連画面
+│   ├── screens/                  ← ログイン・世帯関連画面・外部連携（ExternalApiPanel）
 │   ├── components/               ← 共通UI（RecipeModals: RecipeFormInline等 / RecipeShared: レシピ詳細・WEB検索）
 │   ├── data/sampleData.ts       ← 未使用のデモデータと使用中のカテゴリ定義
 │   └── utils/                   ← 日付処理・ローカルキャッシュ等
@@ -111,7 +113,10 @@ meal-planner-app/
 | COOPカテゴリ手動修正 | $EXPO_PUBLIC_COOP_API_URL/api/coop/classify (PUT) | Bearer トークン |
 | COOPレシピ提案 | $EXPO_PUBLIC_COOP_API_URL/api/coop/suggest-recipes (POST) | Bearer トークン |
 | COOP献立自動作成 | $EXPO_PUBLIC_COOP_API_URL/api/coop/meal-plan (POST) | Bearer トークン |
+| 外部連携（トークンの管理・通知の端末） | $EXPO_PUBLIC_MEAL_API_URL/api/api-tokens・/api/push-devices | FirebaseのIDトークン |
 
+- 外部連携API（meal-api、`api/meal-api`）は Muse など外部のAIが献立・レシピ等を扱うためのもの。アプリからはトークンの管理と通知の端末の登録だけを呼ぶ。仕様は `api/meal-api/API_SPEC.md`。
+- `expo-notifications`・`expo-clipboard` は古いAPKに部品が無い。`import` 文で読み込まず、`requireOptionalNativeModule` で確かめてから `require` する（`src/notifications/push.ts` 参照）。
 - COOPのAPI設定は `src/config/coopConfig.ts` を経由する。お知らせ取得は `src/api/notices.ts` に分かれる。
 - ソース上の実装状況は `docs/MOCK_IMPLEMENTATIONS.md`、COOP APIの入出力は `docs/API_SPEC.md` を参照する。
 - アプリの配信（EAS Update）・サーバーのリリース（変更通知書）・Codexへの作業依頼の手順は `docs/RELEASE_AND_DEPLOY.md` を参照する。

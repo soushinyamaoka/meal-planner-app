@@ -12,7 +12,7 @@
 | レシピ生成・検索・抽出の各API | VPS1（recipe-generator・recipe-search・recipe-scraper） | 各リポジトリの手順と変更通知書 | VPS管理 |
 | お知らせ（ベル・メンテナンスバナー） | VPS2 の公開feed | VPS管理側が公開 | VPS管理 |
 
-アプリが使う接続先は、環境変数（`EXPO_PUBLIC_COOP_API_URL`・`EXPO_PUBLIC_WEB_API_URL`・`EXPO_PUBLIC_SCRAPER_API_URL`・`EXPO_PUBLIC_NOTICES_FEED_URL`・Firebase の各値）で渡す。項目名は `.env.example` を参照。EAS の環境変数は **`preview` 環境**にだけ設定されている（`production` は空）。
+アプリが使う接続先は、環境変数（`EXPO_PUBLIC_COOP_API_URL`・`EXPO_PUBLIC_WEB_API_URL`・`EXPO_PUBLIC_SCRAPER_API_URL`・`EXPO_PUBLIC_NOTICES_FEED_URL`・`EXPO_PUBLIC_MEAL_API_URL`・Firebase の各値）で渡す。項目名は `.env.example` を参照。EAS の環境変数は **`preview` 環境**にだけ設定されている（`production` は空）。
 
 ## 2. アプリのリリース（EAS Update）
 
@@ -43,7 +43,19 @@
 5. **配信記録に追記**: 各 channel の update group ID、Android/iOS の update ID、配信日、端末確認の項目。commit して push。
 6. **端末確認**: アプリを一度完全に閉じて開き直すと、新しいbundleに切り替わる（次回起動以降）。確認項目は配信記録に書いたものを使う。献立の置き換えなど実データを変える操作の確認は、使っていない日付で行う。
 
-### 2.3 rollback
+### 2.3 通知の部品（expo-notifications・expo-clipboard）とAPK
+
+- 2026-11 に、外部連携の拒否の通知のため `expo-notifications`・`expo-clipboard` を入れた（ネイティブ変更）。Android は**新しいAPKの入れ直し**が必要。
+- runtime が `sdkVersion` 方式のため、それ以降のOTAは古いAPKにも届く。古いAPKで落ちないよう、`src/notifications/push.ts`・`src/screens/ExternalApiPanel.tsx` は**ネイティブの部品があるのを確かめてから `require` する**（`import` 文で読み込まない）。この2つを読み込むコードを足すときも同じようにする。古いAPKでは「アプリの更新が必要です」と表示する。
+- APKのビルドには、FCM の設定ファイルが要る。EAS の環境変数 `GOOGLE_SERVICES_JSON`（file、`preview`・`production`）に登録済みで、`app.config.js` の `android.googleServicesFile` が読む。ファイルそのものはリポジトリに置かない。FCM V1 の送信鍵は EAS の credentials（`com.yourname.mealplanner`）に登録済み。
+
+   ```bash
+   eas build --profile android-internal --platform android
+   ```
+
+- 外部連携の画面は、meal-api（VPS）の反映と `EXPO_PUBLIC_MEAL_API_URL`（EAS の `preview` 環境）の設定の後に配信する。未設定のあいだ画面は「準備中」になる。
+
+### 2.4 rollback
 
 - 直前の安定版の update group を、同じ channel へ再配信する（`eas update:republish`）。端末が切り替わるのは次回起動以降。
 - Firestore に書かれたデータ（レシピ・献立）は、アプリのrollbackでは戻らない。

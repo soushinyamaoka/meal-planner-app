@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { View, Text, TouchableOpacity, SafeAreaView, ActivityIndicator, Platform, StatusBar as NativeStatusBar } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
 import { StatusBar } from "expo-status-bar";
@@ -13,6 +13,8 @@ import { MealProposalBanner, MealProposalScreen } from "./src/components/MealPro
 import { clearHouseholdCache } from "./src/utils/localCache";
 import LoginScreen from "./src/screens/LoginScreen";
 import { HouseholdSetupScreen, HouseholdSettingsPanel, ApiSettingsPanel } from "./src/screens/HouseholdScreen";
+import { ExternalApiPanel } from "./src/screens/ExternalApiPanel";
+import { configureNotificationHandler, listenApiTokenAlertTap, syncPushRegistration, unregisterPush } from "./src/notifications/push";
 import { useNoticesFeed } from "./src/hooks/useNoticesFeed";
 import { MaintenanceBanner, NoticeBell, NoticesModal } from "./src/components/Notices";
 import { s } from "./src/styles/appStyles";
@@ -54,11 +56,23 @@ export default function App() {
   const openNotices = (): void => { notices.markVisibleRead(); setNoticesOpen(true); };
 
   const handleLogout = async (): Promise<void> => {
+    // ログアウトの後はこの端末へ外部連携の通知を送らない（失敗してもログアウトは続ける）
+    await unregisterPush();
     if (household?.id) await clearHouseholdCache(household.id);
     await logout();
   };
 
   const [tab, setTab] = useState<"meals" | "recipes" | "coop" | "settings" | "nursery">("meals");
+
+  // 外部連携の拒否の通知：起動時の設定と、通知を押したら設定タブ（外部連携）を開く
+  useEffect(() => {
+    configureNotificationHandler();
+    return listenApiTokenAlertTap(() => setTab("settings"));
+  }, []);
+  // 通知を許可済みの端末は、ログインのたびに登録し直す（宛先が変わることがあるため）
+  useEffect(() => {
+    if (user && household?.id) syncPushRegistration();
+  }, [user?.uid, household?.id]);
   const [modalState, setModalState] = useState<ModalState | null>(null);
   const [editingRecipe, setEditingRecipe] = useState<Recipe | "new" | "websearch" | null>(null);
   const [viewRecipe, setViewRecipe] = useState<Recipe | null>(null);
@@ -304,6 +318,7 @@ export default function App() {
             onDeclineInvite={declineInvite}
             onLogout={handleLogout}
           >
+            <ExternalApiPanel />
             <ApiSettingsPanel />
           </HouseholdSettingsPanel>
         </KeyboardAwareScrollView>

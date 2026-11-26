@@ -24,6 +24,8 @@ export default {
       package: IS_DEV
         ? "com.yourname.mealplanner.dev"
         : "com.yourname.mealplanner",
+      // プッシュ通知（FCM）用。EASの環境変数（file）GOOGLE_SERVICES_JSON から渡す（ファイルはリポジトリに置かない）
+      googleServicesFile: process.env.GOOGLE_SERVICES_JSON,
     },
     scheme: "meal-planner",
     updates: {
@@ -38,6 +40,7 @@ export default {
       "expo-secure-store",
       "expo-status-bar",
       "expo-web-browser",
+      "expo-notifications",
     ],
     extra: {
       eas: {
