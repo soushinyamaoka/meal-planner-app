@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { View, Text, ScrollView, TouchableOpacity, Alert } from "react-native";
-import { MealProposal, MealProposalAdoption, MealProposalDish, MealProposalRole, MenuItem, Menus, Recipe } from "../types";
+import { MealProposal, MealProposalAdoption, MealProposalDish, MealProposalRole, Menus, Recipe } from "../types";
+import { addOps, UpdateMenus } from "../utils/menuOps";
 import { formatDate, genFutureDates, genId, getDateKey } from "../utils/helpers";
 import { buildProposalAppend, ProposalPick } from "../utils/mealProposalApply";
 import { countUnadoptedDishes } from "../hooks/useMealProposals";
@@ -41,13 +42,13 @@ type MealProposalScreenProps = {
   proposal: MealProposal;
   menus: Menus;
   recipes: Recipe[];
-  saveRecipesWithMenus: (newRecipes: Recipe[], menuUpdates: Record<string, MenuItem[]>) => void;
+  updateMenus: UpdateMenus;
   onAdopted: (adoptions: Record<string, MealProposalAdoption>) => void;
   onDismiss: () => void;
   onBack: () => void;
 };
 
-export function MealProposalScreen({ proposal, menus, recipes, saveRecipesWithMenus, onAdopted, onDismiss, onBack }: MealProposalScreenProps) {
+export function MealProposalScreen({ proposal, menus, recipes, updateMenus, onAdopted, onDismiss, onBack }: MealProposalScreenProps) {
   // 選べる日付は献立を読み込んでいる範囲（今日〜DAYS_AFTER日後）だけ。範囲外へ追加すると既存の献立を上書きするおそれがある
   const selectableDateKeys = useMemo(() => genFutureDates().map(getDateKey), []);
   const allDishes = useMemo(() => proposal.days.flatMap(day => day.dishes.map(dish => ({ dish, proposedDate: day.date }))), [proposal]);
@@ -80,8 +81,8 @@ export function MealProposalScreen({ proposal, menus, recipes, saveRecipesWithMe
 
   const apply = (): void => {
     if (picks.length === 0) return;
-    const result = buildProposalAppend({ picks, menus, recipes, genId, now: new Date().toISOString() });
-    saveRecipesWithMenus(result.recipesToSave, result.menuUpdates);
+    const result = buildProposalAppend({ picks, recipes, genId, now: new Date().toISOString() });
+    updateMenus(addOps(result.menuAdditions), result.recipesToSave);
     onAdopted(result.adoptions);
     setSelected(new Set());
     setPickingDateFor(null);

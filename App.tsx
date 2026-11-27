@@ -7,6 +7,7 @@ import { Recipe, RecipeFormData, MenuItem, ModalState } from "./src/types";
 import { useAuth } from "./src/hooks/useAuth";
 import { useHousehold } from "./src/hooks/useHousehold";
 import { useFirestore } from "./src/hooks/useFirestore";
+import { refOf } from "./src/utils/menuOps";
 import { useNurseryMenus } from "./src/hooks/useNurseryMenus";
 import { useMealProposals, countUnadoptedDishes } from "./src/hooks/useMealProposals";
 import { MealProposalBanner, MealProposalScreen } from "./src/components/MealProposal";
@@ -47,7 +48,7 @@ function ExternalNoticeLayout({ children, feed, visible, onOpen, onClose }: {
 export default function App() {
   const { user, loading: authLoading, authLoading: signingIn, error: authError, setError: clearAuthError, signIn, signUp, resetPassword, logout } = useAuth();
   const { household, loadingHousehold, pendingInvite, loadError: householdError, createHousehold, joinHousehold, declineInvite, inviteByEmail } = useHousehold(user);
-  const { menus, setMenus, recipes, setRecipes, checkRecipeUsed, removeRecipe, categories, setCategories, saveRecipeWithMenu, saveRecipesWithMenus, loadingData, loadError: dataError, saveError, dismissSaveFailure } = useFirestore(household?.id ?? null);
+  const { menus, updateMenus, recipes, setRecipes, checkRecipeUsed, removeRecipe, categories, setCategories, loadingData, loadError: dataError, saveError, dismissSaveFailure } = useFirestore(household?.id ?? null);
   const { nurseryMenus, loadingNurseryMenus, nurseryMenuError } = useNurseryMenus(household?.id ?? null);
   const { proposals, proposalError, markOpened, dismissProposal, recordAdoptions } = useMealProposals(household?.id ?? null);
   const [openProposalId, setOpenProposalId] = useState<string | null>(null);
@@ -167,11 +168,15 @@ export default function App() {
     const full: Recipe = { ...savedRecipe, id };
     if (modalState?.menuRef) {
       const { dateKey, index } = modalState.menuRef;
-      saveRecipeWithMenu(full, dateKey, (currentItems) => {
-        const items = [...currentItems];
-        if (items[index]) items[index] = { ...items[index], id: items[index].id ?? genId(), name: full.name, recipeId: id };
-        return items;
-      });
+      // 料理を、保存したレシピにつなぎ直す（レシピの保存と1回で）
+      const items = menus[dateKey] ?? [];
+      const current = items[index];
+      updateMenus(
+        current
+          ? [{ type: "replace", dateKey, target: refOf(items, index), item: { ...current, id: current.id ?? genId(), name: full.name, recipeId: id } }]
+          : [],
+        [full],
+      );
     } else if (!savedRecipe.id) {
       setRecipes(p => [...p, full]);
     } else {
@@ -190,17 +195,13 @@ export default function App() {
   const handleModalDeleteMenu = (): void => {
     if (!modalState?.menuRef) return;
     const { dateKey, index } = modalState.menuRef;
-    setMenus(p => {
-      const items = [...(p[dateKey] || [])]; items.splice(index, 1);
-      const n = { ...p };
-      if (items.length === 0) delete n[dateKey]; else n[dateKey] = items;
-      return n;
-    });
+    const items = menus[dateKey] ?? [];
+    if (items[index]) updateMenus([{ type: "remove", dateKey, target: refOf(items, index) }]);
     setModalState(null);
   };
 
   const handleAddRecipeToMeal = (recipe: Recipe, dateKey: string): void => {
-    setMenus(p => ({ ...p, [dateKey]: [...(p[dateKey] || []), { id: genId(), name: recipe.name, recipeId: recipe.id }] }));
+    updateMenus([{ type: "add", dateKey, items: [{ id: genId(), name: recipe.name, recipeId: recipe.id }] }]);
     setAddToMealRecipe(null); setViewRecipe(null);
   };
 
@@ -209,10 +210,7 @@ export default function App() {
     const full: Recipe = saveAsRecipe
       ? { ...savedRecipe, id }
       : { ...savedRecipe, id, showInList: false };
-    saveRecipeWithMenu(full, dateKey, (items) => [
-      ...items,
-      { id: genId(), name: full.name, recipeId: id },
-    ]);
+    updateMenus([{ type: "add", dateKey, items: [{ id: genId(), name: full.name, recipeId: id }] }], [full]);
     setModalState(null);
   };
 
@@ -273,7 +271,7 @@ export default function App() {
       {/* Content */}
       {tab === "meals" && openProposal && (
         <MealProposalScreen proposal={openProposal} menus={menus} recipes={recipes}
-          saveRecipesWithMenus={saveRecipesWithMenus}
+          updateMenus={updateMenus}
           onAdopted={(adoptions) => recordAdoptions(openProposal, adoptions)}
           onDismiss={() => { dismissProposal(openProposal.proposalId); setOpenProposalId(null); }}
           onBack={() => setOpenProposalId(null)} />
@@ -285,7 +283,7 @@ export default function App() {
             <MealProposalBanner proposal={bannerProposal}
               onOpen={() => { markOpened(bannerProposal); setOpenProposalId(bannerProposal.proposalId); }} />
           )}
-          <MealsTab menus={menus} setMenus={setMenus} recipes={recipes}
+          <MealsTab menus={menus} updateMenus={updateMenus} recipes={recipes}
             onChipTap={handleChipTap}
             onManualAdd={(dateKey) => setModalState({ mode: "create-for-meal", dateKey, prefillName: "" })} />
         </>
@@ -305,7 +303,7 @@ export default function App() {
       )}
       {/* CoopTabはタブ切替時もマウント維持（提案結果のsavedFlags等を保持） */}
       <View style={{ flex: 1, display: tab === "coop" ? "flex" : "none" }}>
-        <CoopTab recipes={recipes} setRecipes={setRecipes} menus={menus} setMenus={setMenus} saveRecipesWithMenus={saveRecipesWithMenus} />
+        <CoopTab recipes={recipes} setRecipes={setRecipes} menus={menus} updateMenus={updateMenus} />
       </View>
       {tab === "settings" && (
         <KeyboardAwareScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 40 }} enableOnAndroid extraScrollHeight={16}>

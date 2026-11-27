@@ -1,4 +1,4 @@
-import { MenuItem, Menus, Recipe } from "../types";
+import { MenuItem, Recipe } from "../types";
 import { ParsedMeal } from "./aiMealPlan";
 
 export const getAiDishKey = (dateKey: string, index: number): string => `${dateKey}#${index + 1}`;
@@ -21,11 +21,10 @@ export function buildAiMealAppend(options: {
   meals: ParsedMeal[];
   selectedDishKeys: string[];
   addedDishKeys: string[];
-  menus: Menus;
   recipes: Recipe[];
   createdRecipeIds: Record<string, string>;
   genId: () => string;
-}): { recipesToSave: Recipe[]; menuUpdates: Record<string, MenuItem[]>; createdRecipeIds: Record<string, string>; addedDishKeys: string[] } {
+}): { recipesToSave: Recipe[]; menuAdditions: Record<string, MenuItem[]>; createdRecipeIds: Record<string, string>; addedDishKeys: string[] } {
   const selected = new Set(options.selectedDishKeys);
   const alreadyAdded = new Set(options.addedDishKeys);
   const recipeIds = { ...options.createdRecipeIds };
@@ -57,9 +56,6 @@ export function buildAiMealAppend(options: {
     addedKeys.push(key);
   }));
 
-  const menuUpdates: Record<string, MenuItem[]> = {};
-  Object.entries(additions).forEach(([dateKey, items]) => {
-    menuUpdates[dateKey] = [...(options.menus[dateKey] ?? []), ...items];
-  });
-  return { recipesToSave: [...created.values()], menuUpdates, createdRecipeIds: recipeIds, addedDishKeys: addedKeys };
+  // 日ごとの追加分だけを返す（保存のときに、その日の最新の献立の後ろへ足す）
+  return { recipesToSave: [...created.values()], menuAdditions: additions, createdRecipeIds: recipeIds, addedDishKeys: addedKeys };
 }

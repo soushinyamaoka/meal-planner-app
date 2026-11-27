@@ -2,12 +2,13 @@ import React, { Dispatch, SetStateAction, useEffect, useMemo, useRef, useState }
 import { Alert, Keyboard, ScrollView, ScrollViewInstance, Share, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { formatDate, genId, getDateKey } from "../utils/helpers";
 import { buildAiMealPrompt, parseAiMealPlan, ParsedMeal } from "../utils/aiMealPlan";
-import { Menus, Recipe, MenuItem } from "../types";
+import { Menus, Recipe } from "../types";
+import { addOps, UpdateMenus } from "../utils/menuOps";
 import { AiMealDraft, resetAiMealDraft } from "../utils/aiMealDraft";
 import { buildAiMealAppend, getAiDishKey, getAllSelectableDishKeys, getDefaultSelectedDishKeys, isNameOnlyDish } from "../utils/aiMealApply";
 
-type Props = { draft: AiMealDraft; setDraft: Dispatch<SetStateAction<AiMealDraft>>; selectedNames: string[]; menus: Menus; recipes: Recipe[]; saveRecipesWithMenus: (recipes: Recipe[], menuUpdates: Record<string, MenuItem[]>) => void; onBack: () => void };
-export function AiMealPrompt({ draft, setDraft, selectedNames, menus, recipes, saveRecipesWithMenus, onBack }: Props) {
+type Props = { draft: AiMealDraft; setDraft: Dispatch<SetStateAction<AiMealDraft>>; selectedNames: string[]; menus: Menus; recipes: Recipe[]; updateMenus: UpdateMenus; onBack: () => void };
+export function AiMealPrompt({ draft, setDraft, selectedNames, menus, recipes, updateMenus, onBack }: Props) {
   const updateField = <K extends keyof AiMealDraft>(key: K, value: SetStateAction<AiMealDraft[K]>): void => {
     setDraft(current => ({ ...current, [key]: typeof value === "function" ? (value as (previous: AiMealDraft[K]) => AiMealDraft[K])(current[key]) : value }));
   };
@@ -96,10 +97,10 @@ export function AiMealPrompt({ draft, setDraft, selectedNames, menus, recipes, s
   const selectedDishKeys = draft.selectedDishKeys;
   const addedDishKeys = draft.addedDishKeys;
   const apply = () => {
-    const result = buildAiMealAppend({ meals: preview ?? [], selectedDishKeys, addedDishKeys, menus, recipes, createdRecipeIds: draft.createdRecipeIds, genId });
+    const result = buildAiMealAppend({ meals: preview ?? [], selectedDishKeys, addedDishKeys, recipes, createdRecipeIds: draft.createdRecipeIds, genId });
     const count = result.addedDishKeys.length;
     if (!count) return;
-    saveRecipesWithMenus(result.recipesToSave, result.menuUpdates);
+    updateMenus(addOps(result.menuAdditions), result.recipesToSave);
     updateField("createdRecipeIds", result.createdRecipeIds);
     updateField("addedDishKeys", current => [...current, ...result.addedDishKeys]);
     updateField("selectedDishKeys", current => current.filter(key => !result.addedDishKeys.includes(key)));

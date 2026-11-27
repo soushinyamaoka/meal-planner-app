@@ -62,6 +62,11 @@ setDoc(ref, stripUndefined(data));
 
 **3. Firestoreへの書き込みが絡む実装をした場合、省略可能フィールドの扱いを必ずチェックする。**
 
+**4. 献立・レシピを丸ごと上書きしない（外部連携の Muse など、アプリ以外も同じデータを書く）**
+
+- 献立は `useFirestore` の `updateMenus(操作, レシピ?)` で保存する。操作（`src/utils/menuOps.ts` の `MenuOp`: add / remove / replace / move / swapDays）を、transaction の中でサーバーの最新の一覧に当てて書く。1日分の配列を作って `setDoc` で置き換える書き方はしない（オフラインで transaction が使えないときだけ、`updateMenus` の中で従来の上書きに切り替える）。
+- レシピの変更は、変わった項目だけを書く（`src/utils/recipeDiff.ts` の `recipeChanges` → `updateDoc`。消した項目は `deleteField()`）。新規だけ `setDoc`。
+
 ---
 
 ## 技術スタック

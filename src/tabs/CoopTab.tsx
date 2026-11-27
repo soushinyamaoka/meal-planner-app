@@ -9,6 +9,7 @@ import { s } from "../styles/appStyles";
 import { CoopOrderHistory } from "../components/CoopOrderHistory";
 import { AiMealPrompt } from "../components/AiMealPrompt";
 import { AiMealDraft, createAiMealDraft, mergeSelectedIntoChips } from "../utils/aiMealDraft";
+import { UpdateMenus } from "../utils/menuOps";
 
 // ═══════════════════════════════════════════
 // COOP Tab
@@ -17,11 +18,10 @@ type CoopTabProps = {
   recipes: Recipe[];
   setRecipes: React.Dispatch<React.SetStateAction<Recipe[]>>;
   menus: Menus;
-  setMenus: React.Dispatch<React.SetStateAction<Menus>>;
-  saveRecipesWithMenus: (recipes: Recipe[], menuUpdates: Record<string, MenuItem[]>) => void;
+  updateMenus: UpdateMenus;
 };
 
-export function CoopTab({ recipes, setRecipes, menus, setMenus, saveRecipesWithMenus }: CoopTabProps) {
+export function CoopTab({ recipes, setRecipes, menus, updateMenus }: CoopTabProps) {
   const [coopData, setCoopData] = useState<CoopData | null>(null);
   const [fetching, setFetching] = useState<boolean>(false); // データ取得中フラグ
   const [error, setError] = useState<string | null>(null);
@@ -183,7 +183,7 @@ export function CoopTab({ recipes, setRecipes, menus, setMenus, saveRecipesWithM
   };
 
   if (view === "history") return <CoopOrderHistory onBack={() => setView("list")} />;
-  if (view === "aiPrompt") return <AiMealPrompt draft={aiMealDraft} setDraft={setAiMealDraft} selectedNames={getSelectedNames()} menus={menus} recipes={recipes} saveRecipesWithMenus={saveRecipesWithMenus} onBack={() => setView("list")} />;
+  if (view === "aiPrompt") return <AiMealPrompt draft={aiMealDraft} setDraft={setAiMealDraft} selectedNames={getSelectedNames()} menus={menus} recipes={recipes} updateMenus={updateMenus} onBack={() => setView("list")} />;
 
   const shortcutButtons = (
     <View style={{ flexDirection: "row", gap: 8, marginBottom: 12, alignSelf: "stretch" }}>
@@ -238,8 +238,8 @@ export function CoopTab({ recipes, setRecipes, menus, setMenus, saveRecipesWithM
     const url = dayItem.web_recipe?.url;
     const base = { id: recipeId, name: r.name, ingredients: r.ingredients || [], steps: r.steps || [] };
     const recipe: Recipe = url ? { ...base, url } : base;
-    setRecipes(p => [...p, recipe]);
-    setMenus(p => ({ ...p, [dateKey]: [...(p[dateKey] || []), { id: genId(), name: r.name, recipeId }] }));
+    // レシピの登録と献立への追加を1回で保存する
+    updateMenus([{ type: "add", dateKey, items: [{ id: genId(), name: r.name, recipeId }] }], [recipe]);
     const key = `plan-${dayItem.day}`;
     const nextFlags = { ...savedFlagsRef.current, [key]: true };
     savedFlagsRef.current = nextFlags;

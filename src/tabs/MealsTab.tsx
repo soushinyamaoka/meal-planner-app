@@ -3,19 +3,20 @@ import { View, Text, ScrollView, TouchableOpacity, Modal, StyleSheet, Animated }
 import { getDateKey, getDayLabel, formatDate, genFutureDates, genArchiveDates, getEmoji, genId } from "../utils/helpers";
 import { Recipe, MenuItem, Menus } from "../types";
 import { s } from "../styles/appStyles";
+import { refOf, UpdateMenus } from "../utils/menuOps";
 
 // ═══════════════════════════════════════════
 // Meals Tab
 // ═══════════════════════════════════════════
 type MealsTabProps = {
   menus: Menus;
-  setMenus: React.Dispatch<React.SetStateAction<Menus>>;
+  updateMenus: UpdateMenus;
   recipes: Recipe[];
   onChipTap: (dateKey: string, index: number, item: MenuItem) => void;
   onManualAdd: (dateKey: string) => void;
 };
 
-export function MealsTab({ menus, setMenus, recipes, onChipTap, onManualAdd }: MealsTabProps) {
+export function MealsTab({ menus, updateMenus, recipes, onChipTap, onManualAdd }: MealsTabProps) {
   const [addingDate, setAddingDate] = useState<string | null>(null);
   const [addMode, setAddMode] = useState<"recipe" | null>(null);
   const [archiveOpen, setArchiveOpen] = useState<boolean>(false);
@@ -54,7 +55,7 @@ export function MealsTab({ menus, setMenus, recipes, onChipTap, onManualAdd }: M
   const handleManualInput = (): void => { if (addingDate) { onManualAdd(addingDate); setAddingDate(null); setAddMode(null); } };
   const handlePickRecipe = (recipe: Recipe): void => {
     if (!addingDate) return;
-    setMenus(p => ({ ...p, [addingDate]: [...(p[addingDate] || []), { id: genId(), name: recipe.name, recipeId: recipe.id }] }));
+    updateMenus([{ type: "add", dateKey: addingDate, items: [{ id: genId(), name: recipe.name, recipeId: recipe.id }] }]);
     setAddingDate(null); setAddMode(null);
   };
   const handleCancel = (): void => { setAddingDate(null); setAddMode(null); };
@@ -69,11 +70,7 @@ export function MealsTab({ menus, setMenus, recipes, onChipTap, onManualAdd }: M
     if (!swapSourceDate) return;
     if (swapSourceDate === key) { setSwapSourceDate(null); return; }
     const src = swapSourceDate;
-    setMenus(p => ({
-      ...p,
-      [src]: p[key] || [],
-      [key]: p[src] || [],
-    }));
+    updateMenus([{ type: "swapDays", a: src, b: key }]);
     setSwapSourceDate(null);
     triggerFlash([src, key]);
   };
@@ -87,14 +84,10 @@ export function MealsTab({ menus, setMenus, recipes, onChipTap, onManualAdd }: M
     if (!moveItem) return;
     const { dateKey, index, item } = moveItem;
     if (dateKey === targetKey) { setMoveItem(null); return; }
-    setMenus(p => {
-      const sourceItems = [...(p[dateKey] || [])];
-      sourceItems.splice(index, 1);
-      const targetItems = [...(p[targetKey] || []), item];
-      const n = { ...p, [targetKey]: targetItems };
-      if (sourceItems.length === 0) delete n[dateKey]; else n[dateKey] = sourceItems;
-      return n;
-    });
+    const sourceItems = menus[dateKey] ?? [];
+    // 長押しした料理を指す（位置がずれていれば、IDか名前で探す）
+    const target = sourceItems[index] === item ? refOf(sourceItems, index) : { id: item.id, index, name: item.name };
+    updateMenus([{ type: "move", from: dateKey, to: targetKey, target }]);
     setMoveItem(null);
     triggerFlash([targetKey]);
   };

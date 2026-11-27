@@ -4,8 +4,11 @@ import {
   documentId,
   doc,
   setDoc,
+  updateDoc,
   deleteDoc,
+  deleteField,
   getDocsFromServer,
+  runTransaction,
   onSnapshot,
   query,
   where,
@@ -17,6 +20,8 @@ import { defaultRecipeCategories } from "../data/sampleData";
 import { ARCHIVE_DAYS, DAYS_AFTER, getDateKey } from "../utils/helpers";
 import { readLocalCache, writeLocalCacheDebounced } from "../utils/localCache";
 import { isRecipeUsedInMenus } from "../utils/recipeUsage";
+import { MenuOp, applyMenuOps, datesOf } from "../utils/menuOps";
+import { REMOVED, RecipeChanges, hasChanges, recipeChanges } from "../utils/recipeDiff";
 
 /** Firestoreに書き込む前に undefined のフィールドを除去する */
 function stripUndefined<T extends object>(obj: T): Partial<T> {
@@ -25,11 +30,24 @@ function stripUndefined<T extends object>(obj: T): Partial<T> {
   ) as Partial<T>;
 }
 
+/** recipeChanges の結果を Firestore に書ける形にする（消えた項目は deleteField()） */
+function toFirestoreChanges(changes: RecipeChanges): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(changes).map(([key, value]) => [key, value === REMOVED ? deleteField() : value])
+  );
+}
+
+/** 献立の1日分を Firestore に書く形にする（料理ごとに undefined の項目を除く） */
+function menuDocData(items: MenuItem[]): { items: Partial<MenuItem>[] } {
+  return { items: items.map((item) => stripUndefined(item)) };
+}
+
 /**
  * Firestoreとmenus・recipes・categoriesをリアルタイム同期するHook
  *
- * setMenus / setRecipes / setCategories は React.Dispatch と同じシグネチャで
- * ローカル状態の即時更新 + Firestoreへの非同期書き込みを同時に行う。
+ * 献立は updateMenus（操作で保存。transaction でサーバーの最新の内容に当てる）。
+ * setRecipes / setCategories は React.Dispatch と同じシグネチャで、ローカル状態の即時更新と
+ * Firestoreへの非同期書き込み（レシピは変わった項目だけ）を同時に行う。
  */
 export function useFirestore(householdId: string | null) {
   const [menus, setMenusLocal] = useState<Menus>({});
@@ -40,6 +58,16 @@ export function useFirestore(householdId: string | null) {
   const [saveFailure, setSaveFailure] = useState<{ householdId: string } | null>(null);
   const currentHouseholdIdRef = useRef(householdId);
   currentHouseholdIdRef.current = householdId;
+  const recipesRef = useRef(recipes);
+  recipesRef.current = recipes;
+  const menusRef = useRef(menus);
+  menusRef.current = menus;
+  // サーバー（Firestore）から届いた最新の献立と、まだ保存が終わっていない献立の操作。
+  // 保存の途中に別の更新が届いても、表示から自分の変更が消えないよう、届いた献立に未保存の操作を当てて表示する
+  const lastServerMenusRef = useRef<Menus | null>(null);
+  const pendingMenuOpsRef = useRef(new Map<number, MenuOp[]>());
+  const nextPendingIdRef = useRef(0);
+  const pendingMenuOps = (): MenuOp[] => [...pendingMenuOpsRef.current.values()].flat();
 
   // ─── Firestoreリスナー ───────────────────────────────────────────────────────
   useEffect(() => {
@@ -55,6 +83,8 @@ export function useFirestore(householdId: string | null) {
     }
     setLoadingData(true);
     setLoadError(null);
+    lastServerMenusRef.current = null;
+    pendingMenuOpsRef.current.clear();
     setMenusLocal({});
     setRecipesLocal([]);
     setCategoriesLocal([]);
@@ -109,12 +139,14 @@ export function useFirestore(householdId: string | null) {
       (snap) => {
         if (!active) return;
         snapshotReceived.menus = true;
-        const data: Menus = {};
-        snap.docs.forEach((d) => { data[d.id] = (d.data().items ?? []) as MenuItem[]; });
+        const serverData: Menus = {};
+        snap.docs.forEach((d) => { serverData[d.id] = (d.data().items ?? []) as MenuItem[]; });
+        lastServerMenusRef.current = serverData;
+        const data = applyMenuOps(serverData, pendingMenuOps());
         setMenusLocal((prev) =>
           JSON.stringify(prev) === JSON.stringify(data) ? prev : data
         );
-        writeLocalCacheDebounced(householdId, "menus", data);
+        writeLocalCacheDebounced(householdId, "menus", serverData);
         setLoadingData(false);
       },
       handleSnapshotError("menus")
@@ -185,104 +217,101 @@ export function useFirestore(householdId: string | null) {
 
   const dismissSaveFailure = useCallback(() => setSaveFailure(null), []);
 
-  // ─── Firestore書き込みヘルパー ──────────────────────────────────────────────
-  const writeMenuDate = (hid: string, dateKey: string, items: MenuItem[]): void => {
-    const ref = doc(db, `households/${hid}/menus`, dateKey);
-    if (items.length === 0) {
-      trackUserWrite(deleteDoc(ref), hid);
-    } else {
-      trackUserWrite(setDoc(ref, { items }), hid);
-    }
-  };
-
-  // ─── レシピと献立を同一バッチで保存 ──────────────────────────────────────────
-  const saveRecipeWithMenu = useCallback(
-    (recipe: Recipe, dateKey: string, updateItems: (items: MenuItem[]) => MenuItem[]): void => {
+  // ─── 献立の操作（＋レシピ）を保存する ──────────────────────────────────────────
+  // 画面はすぐに変え、サーバーには transaction で「その日の最新の一覧」に同じ操作を当てて書く
+  // （外部連携の Muse などが同じ日に足した料理を消さない）。
+  // オフラインで transaction が使えないときは、従来どおり手元の1日分で上書きする（電波が戻ったら送られる）。
+  const updateMenus = useCallback((ops: MenuOp[], recipesToSave: Recipe[] = []): void => {
+    if (ops.length === 0 && recipesToSave.length === 0) return;
+    const hid = householdId;
+    // レシピは、手元の前の内容と比べて新規か変更かを決める
+    const recipeWrites = recipesToSave.map((recipe) => ({
+      recipe,
+      before: recipesRef.current.find((r) => r.id === recipe.id),
+    }));
+    if (recipesToSave.length > 0) {
       setRecipesLocal((prev) => {
-        const index = prev.findIndex((item) => item.id === recipe.id);
-        if (index === -1) return [...prev, recipe];
         const next = [...prev];
-        next[index] = recipe;
+        recipesToSave.forEach((recipe) => {
+          const index = next.findIndex((item) => item.id === recipe.id);
+          if (index < 0) next.push(recipe); else next[index] = recipe;
+        });
         return next;
       });
+    }
+    setMenusLocal((prev) => applyMenuOps(prev, ops));
+    if (!hid) return;
 
-      setMenusLocal((prev) => {
-        const items = updateItems(prev[dateKey] ?? []);
-        const next = { ...prev };
-        if (items.length === 0) delete next[dateKey];
-        else next[dateKey] = items;
-
-        if (householdId) {
-          const batch = writeBatch(db);
-          const { id, ...recipeData } = recipe;
-          batch.set(
-            doc(db, `households/${householdId}/recipes`, id),
-            stripUndefined(recipeData)
-          );
-
-          const menuRef = doc(db, `households/${householdId}/menus`, dateKey);
-          if (items.length === 0) {
-            batch.delete(menuRef);
-          } else {
-            batch.set(menuRef, stripUndefined({ items }));
-          }
-          trackUserWrite(batch.commit(), householdId);
-        }
-
-        return next;
-      });
-    },
-    [householdId]
-  );
-
-  const saveRecipesWithMenus = useCallback((newRecipes: Recipe[], menuUpdates: Record<string, MenuItem[]>): void => {
-    setRecipesLocal((prev) => {
-      const next = [...prev];
-      newRecipes.forEach((recipe) => {
-        const index = next.findIndex((item) => item.id === recipe.id);
-        if (index < 0) next.push(recipe); else next[index] = recipe;
-      });
-      return next;
-    });
-    setMenusLocal((prev) => {
-      const next = { ...prev };
-      Object.entries(menuUpdates).forEach(([dateKey, items]) => {
-        if (items.length === 0) delete next[dateKey]; else next[dateKey] = items;
-      });
-      if (householdId) {
-        const batch = writeBatch(db);
-        newRecipes.forEach(({ id, ...data }) => {
-          batch.set(doc(db, `households/${householdId}/recipes`, id), stripUndefined(data));
-        });
-        Object.entries(menuUpdates).forEach(([dateKey, items]) => {
-          const ref = doc(db, `households/${householdId}/menus`, dateKey);
-          if (items.length === 0) batch.delete(ref);
-          else batch.set(ref, stripUndefined({ items }));
-        });
-        trackUserWrite(batch.commit(), householdId);
+    const pendingId = nextPendingIdRef.current++;
+    pendingMenuOpsRef.current.set(pendingId, ops);
+    // 保存が終わったら未保存の操作から外し、届いている最新の献立から表示を作り直す
+    const settle = (): void => {
+      pendingMenuOpsRef.current.delete(pendingId);
+      const server = lastServerMenusRef.current;
+      if (server && currentHouseholdIdRef.current === hid) {
+        const data = applyMenuOps(server, pendingMenuOps());
+        setMenusLocal((prev) => (JSON.stringify(prev) === JSON.stringify(data) ? prev : data));
       }
-      return next;
-    });
-  }, [householdId]);
-
-  // ─── setMenus（React.Dispatch互換） ─────────────────────────────────────────
-  const setMenus = useCallback(
-    (updater: React.SetStateAction<Menus>): void => {
-      setMenusLocal((prev) => {
-        const next = typeof updater === "function" ? updater(prev) : updater;
-        if (householdId) {
-          const allKeys = new Set([...Object.keys(prev), ...Object.keys(next)]);
-          allKeys.forEach((dateKey) => {
-            if (JSON.stringify(prev[dateKey]) !== JSON.stringify(next[dateKey])) {
-              writeMenuDate(householdId, dateKey, next[dateKey] ?? []);
-            }
-          });
+    };
+    const dates = datesOf(ops);
+    const menuRef = (dateKey: string) => doc(db, `households/${hid}/menus`, dateKey);
+    const recipeRef = (id: string) => doc(db, `households/${hid}/recipes`, id);
+    const recipeWrite = (
+      write: { set: (ref: ReturnType<typeof recipeRef>, data: object) => unknown; update: (ref: ReturnType<typeof recipeRef>, data: Record<string, unknown>) => unknown },
+    ): void => {
+      recipeWrites.forEach(({ recipe, before }) => {
+        const { id, ...data } = recipe;
+        if (!before) {
+          write.set(recipeRef(id), stripUndefined(data));
+          return;
         }
-        return next;
+        const changes = recipeChanges(before, recipe);
+        if (hasChanges(changes)) write.update(recipeRef(id), toFirestoreChanges(changes));
       });
-    },
-    [householdId]
-  );
+    };
+
+    const transaction = runTransaction(db, async (tx) => {
+      const snaps = await Promise.all(dates.map((dateKey) => tx.get(menuRef(dateKey))));
+      const server: Menus = {};
+      snaps.forEach((snap, i) => {
+        if (snap.exists()) server[dates[i]] = (snap.data().items ?? []) as MenuItem[];
+      });
+      const result = applyMenuOps(server, ops);
+      recipeWrite({ set: (ref, data) => tx.set(ref, data), update: (ref, data) => tx.update(ref, data) });
+      dates.forEach((dateKey, i) => {
+        const items = result[dateKey];
+        if (!items) {
+          if (snaps[i].exists()) tx.delete(menuRef(dateKey));
+        } else if (JSON.stringify(items) !== JSON.stringify(server[dateKey])) {
+          tx.set(menuRef(dateKey), menuDocData(items));
+        }
+      });
+    });
+
+    transaction
+      .then(settle)
+      .catch((err: unknown) => {
+        const code = (err as { code?: string } | null)?.code;
+        if (code !== "unavailable") {
+          console.error("[useFirestore] menu transaction failed:", err);
+          settle();
+          if (currentHouseholdIdRef.current === hid) setSaveFailure({ householdId: hid });
+          return;
+        }
+        // オフライン: 手元の表示の1日分で上書きする（従来の保存方法。この場合だけ、同じ日の他の変更を上書きし得る）
+        const batch = writeBatch(db);
+        recipeWrite({ set: (ref, data) => batch.set(ref, data), update: (ref, data) => batch.update(ref, data) });
+        const local = menusRef.current;
+        dates.forEach((dateKey) => {
+          const items = local[dateKey];
+          if (!items || items.length === 0) batch.delete(menuRef(dateKey));
+          else batch.set(menuRef(dateKey), menuDocData(items));
+        });
+        // batch は端末内のキャッシュにすぐ入って表示にも出るので、未保存の操作から外してよい
+        trackUserWrite(batch.commit(), hid);
+        settle();
+      });
+  }, [householdId]);
 
   // ─── setRecipes（React.Dispatch互換） ────────────────────────────────────────
   const setRecipes = useCallback(
@@ -298,12 +327,17 @@ export function useFirestore(householdId: string | null) {
         const next = [...requestedNext, ...retainedRecipes];
         if (householdId) {
           // 追加・更新
+          // 新しいレシピは登録、変わったレシピは変わった項目だけを書く（他の端末や Muse の変更を戻さない）
           next.forEach((recipe) => {
             const old = prev.find((r) => r.id === recipe.id);
-            if (!old || JSON.stringify(old) !== JSON.stringify(recipe)) {
-              const { id, ...data } = recipe;
-              trackUserWrite(setDoc(doc(db, `households/${householdId}/recipes`, id), stripUndefined(data)), householdId);
+            const { id, ...data } = recipe;
+            const ref = doc(db, `households/${householdId}/recipes`, id);
+            if (!old) {
+              trackUserWrite(setDoc(ref, stripUndefined(data)), householdId);
+              return;
             }
+            const changes = recipeChanges(old, recipe);
+            if (hasChanges(changes)) trackUserWrite(updateDoc(ref, toFirestoreChanges(changes)), householdId);
           });
         }
         return next;
@@ -372,9 +406,8 @@ export function useFirestore(householdId: string | null) {
                 const filtered = r.categoryIds.filter((cid) => !deletedIds.includes(cid));
                 if (filtered.length === r.categoryIds.length) return r;
                 const updatedRecipe = { ...r, categoryIds: filtered };
-                // Firestoreにも反映
-                const { id, ...data } = updatedRecipe;
-                trackUserWrite(setDoc(doc(db, `households/${householdId}/recipes`, id), stripUndefined(data)), householdId);
+                // Firestoreにも反映（categoryIds だけを書く）
+                trackUserWrite(updateDoc(doc(db, `households/${householdId}/recipes`, r.id), { categoryIds: filtered }), householdId);
                 return updatedRecipe;
               });
               return updated;
@@ -397,12 +430,10 @@ export function useFirestore(householdId: string | null) {
       ? "保存できませんでした。変更が反映されていない可能性があります。"
       : null,
     dismissSaveFailure,
-    setMenus,
+    updateMenus,
     setRecipes,
     checkRecipeUsed,
     removeRecipe,
     setCategories,
-    saveRecipeWithMenu,
-    saveRecipesWithMenus,
   };
 }
