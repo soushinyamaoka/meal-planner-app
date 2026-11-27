@@ -43,6 +43,34 @@ export function findItemIndex(items: MenuItem[], target: ItemRef): number {
   return items.findIndex((item) => !item.id && item.name === target.name);
 }
 
+/**
+ * 2日分の入れ替え（swapDays）を、料理ごとの移動（move）に直す。
+ * 移動は同じ操作を2回当てても結果が変わらない（2回目は移す料理が見つからず何もしない）ので、
+ * 圏外のあとに送り直しても、入れ替えが元に戻らない。送るまでの間に別の端末や Muse が足した料理は、その日に残る。
+ */
+export function expandSwapDays(menus: Menus, ops: MenuOp[]): MenuOp[] {
+  let current = menus;
+  const expanded: MenuOp[] = [];
+  ops.forEach((op) => {
+    if (op.type !== "swapDays") {
+      expanded.push(op);
+      current = applyMenuOps(current, [op]);
+      return;
+    }
+    if (op.a === op.b) return;
+    const a = current[op.a] ?? [];
+    const b = current[op.b] ?? [];
+    // a の料理を b の末尾へ移したあと、もとの b の料理（先頭に残っている）を a へ移す
+    const moves: MenuOp[] = [
+      ...a.map((_, i): MenuOp => ({ type: "move", from: op.a, to: op.b, target: refOf(a, i) })),
+      ...b.map((_, i): MenuOp => ({ type: "move", from: op.b, to: op.a, target: refOf(b, i) })),
+    ];
+    expanded.push(...moves);
+    current = applyMenuOps(current, moves);
+  });
+  return expanded;
+}
+
 /** 操作が触る日 */
 export function datesOf(ops: MenuOp[]): string[] {
   const dates = new Set<string>();

@@ -72,10 +72,58 @@ export function writeLocalCacheDebounced<T>(
   }
 }
 
+// ─── まだサーバーに届いていない保存（圏外のときの献立の操作） ─────────────────────
+// アプリを閉じても残るよう、端末に覚えておく。キャッシュと違い、書き込みは遅らせず順に行う。
+const PENDING_SAVES_PREFIX = "mealplanner:pending-saves:v1";
+const pendingSavesWrites = new Map<string, Promise<void>>();
+
+function pendingSavesKey(householdId: string): string {
+  return `${PENDING_SAVES_PREFIX}:${householdId}`;
+}
+
+export async function readPendingSaves<T>(householdId: string): Promise<T[]> {
+  try {
+    const value = await AsyncStorage.getItem(pendingSavesKey(householdId));
+    const parsed = value === null ? [] : JSON.parse(value);
+    return Array.isArray(parsed) ? parsed as T[] : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writePendingSaves<T>(householdId: string, saves: T[]): void {
+  if (suspendedHouseholds.has(householdId)) return;
+  const key = pendingSavesKey(householdId);
+  let serialized: string | null;
+  try {
+    serialized = saves.length === 0 ? null : JSON.stringify(saves);
+  } catch {
+    return;
+  }
+  // 前の書き込みが終わってから書く（古い内容で上書きしない）
+  const previous = pendingSavesWrites.get(key) ?? Promise.resolve();
+  const write = previous.then(async () => {
+    if (suspendedHouseholds.has(householdId)) return;
+    try {
+      if (serialized === null) await AsyncStorage.removeItem(key);
+      else await AsyncStorage.setItem(key, serialized);
+    } catch {
+      // 覚えておけなくても、開いている間の保存は続ける
+    }
+  });
+  pendingSavesWrites.set(key, write);
+  void write.finally(() => {
+    if (pendingSavesWrites.get(key) === write) pendingSavesWrites.delete(key);
+  });
+}
+
 export async function clearHouseholdCache(householdId: string): Promise<void> {
   suspendedHouseholds.add(householdId);
 
   try {
+    // ログアウトするときは、送れていない保存も端末から消す
+    await pendingSavesWrites.get(pendingSavesKey(householdId));
+    await AsyncStorage.removeItem(pendingSavesKey(householdId));
     const keys = CACHE_COLLECTIONS.map((collectionName) =>
       cacheKey(householdId, collectionName)
     );

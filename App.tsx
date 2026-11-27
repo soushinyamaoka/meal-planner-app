@@ -48,7 +48,7 @@ function ExternalNoticeLayout({ children, feed, visible, onOpen, onClose }: {
 export default function App() {
   const { user, loading: authLoading, authLoading: signingIn, error: authError, setError: clearAuthError, signIn, signUp, resetPassword, logout } = useAuth();
   const { household, loadingHousehold, pendingInvite, loadError: householdError, createHousehold, joinHousehold, declineInvite, inviteByEmail } = useHousehold(user);
-  const { menus, updateMenus, recipes, setRecipes, checkRecipeUsed, removeRecipe, categories, setCategories, loadingData, loadError: dataError, saveError, dismissSaveFailure } = useFirestore(household?.id ?? null);
+  const { menus, updateMenus, recipes, setRecipes, checkRecipeUsed, removeRecipe, categories, setCategories, loadingData, loadError: dataError, saveError, dismissSaveFailure, waitingForNetwork } = useFirestore(household?.id ?? null);
   const { nurseryMenus, loadingNurseryMenus, nurseryMenuError } = useNurseryMenus(household?.id ?? null);
   const { proposals, proposalError, markOpened, dismissProposal, recordAdoptions } = useMealProposals(household?.id ?? null);
   const [openProposalId, setOpenProposalId] = useState<string | null>(null);
@@ -245,6 +245,12 @@ export default function App() {
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="保存失敗の通知を閉じる" onPress={dismissSaveFailure}>
             <Text style={{ color: "#8a4b43", fontSize: 18, paddingHorizontal: 4 }}>×</Text>
           </TouchableOpacity>
+        </View>
+      )}
+
+      {waitingForNetwork && !saveError && (
+        <View accessibilityRole="alert" style={{ paddingVertical: 8, paddingHorizontal: 14, backgroundColor: "#fff6e0" }}>
+          <Text style={{ color: "#8a6a1f", fontSize: 12 }}>電波が届かないため、献立の変更はまだ保存されていません。電波が戻ると自動で保存します。</Text>
         </View>
       )}
 
