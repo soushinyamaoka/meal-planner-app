@@ -3,9 +3,9 @@
 record_type: client_release
 client_release_id: 20261127-MEALPLANNER-001
 app: meal-planner-app
-status: approved
+status: delivered
 source_commit: 4ae4cb278f68a9e1c8e008d39d0c20e8fe12f1bf
-distribution_status: not_started
+distribution_status: published
 release_gate: user_approved
 server_change_notice: coop-api 20261118-COOPAPI-008（2026-11-27 production反映済み）、meal-api 20261126-MEALAPI-001（第1段階、2026-11-27 公開済み）
 
@@ -60,3 +60,14 @@ server_change_notice: coop-api 20261118-COOPAPI-008（2026-11-27 production反�
 ## 承認
 
 - app owner: 2026-11-27 承認（「良いです」）
+
+## 配信後の記録
+
+配信日: 2026-11-27 JST。実施主体: Claude。配信時の working tree は clean、HEAD `01805ef`（本記録の計画commit）は実remote mainと一致し、source `4ae4cb2` 以降の差分は `ops/` のみ。`--environment preview`、`--non-interactive`、どちらも exit 0。
+
+| channel | update group ID | Android update ID | iOS update ID | runtime |
+|---|---|---|---|---|
+| android-internal | `50bd1065-74ba-4fa9-a017-500cf1a3e0a3` | `01a21b4d-91dd-74ed-83a4-33850f658ed1` | `01a21b4d-91dd-7beb-baae-2ab139b0dea9` | `exposdk:58.0.0` |
+| default | `70f1f985-557b-46d1-863c-99fc2ef35e42` | `01a21b4e-8d5a-7b7c-86c3-23f504f964be` | `01a21b4e-8d5a-7492-b118-d0d38c2c5136` | `exposdk:58.0.0` |
+
+- 端末確認: 未実施（上の「端末確認（配信後）」1〜5）。
