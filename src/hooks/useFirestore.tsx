@@ -9,13 +9,10 @@ import {
   deleteDoc,
   deleteField,
   getDocsFromServer,
-  runTransaction,
   onSnapshot,
   query,
   where,
   writeBatch,
-  type DocumentReference,
-  type Transaction,
 } from "firebase/firestore";
 import { db } from "../config/firebaseConfig";
 import { Recipe, Menus, RecipeCategory, MenuItem } from "../types";
@@ -23,9 +20,10 @@ import { defaultRecipeCategories } from "../data/sampleData";
 import { ARCHIVE_DAYS, DAYS_AFTER, getDateKey } from "../utils/helpers";
 import { readLocalCache, readPendingSaves, writeLocalCacheDebounced, writePendingSaves } from "../utils/localCache";
 import { isRecipeUsedInMenus } from "../utils/recipeUsage";
-import { MenuOp, applyMenuOps, datesOf, expandSwapDays } from "../utils/menuOps";
+import { MenuOp, applyMenuOps, expandSwapDays } from "../utils/menuOps";
 import { REMOVED, RecipeChanges, hasChanges, recipeChanges } from "../utils/recipeDiff";
 import { PendingSave, RecipeWrite, applyPendingRecipes, isPendingSave, toRecipeWrite } from "../utils/pendingSaves";
+import { appliedSaveRef, runSave } from "../utils/menuSave";
 
 /** Firestoreに書き込む前に undefined のフィールドを除去する */
 function stripUndefined<T extends object>(obj: T): Partial<T> {
@@ -41,53 +39,9 @@ function toFirestoreChanges(changes: RecipeChanges): Record<string, unknown> {
   );
 }
 
-/** 献立の1日分を Firestore に書く形にする（料理ごとに undefined の項目を除く） */
-function menuDocData(items: MenuItem[]): { items: Partial<MenuItem>[] } {
-  return { items: items.map((item) => stripUndefined(item)) };
-}
-
 /** 圏外で送れなかった保存を送り直す間隔（電波が戻ったとき・アプリを開き直したときは待たずに送る） */
 const RETRY_MIN_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
-
-/**
- * 保存1回分を、transaction の中でサーバーの最新の献立に当てて書く。
- * 同じ保存を2回送っても結果は変わらない（足す料理はIDで重ならず、外す・移す料理は見つからなければ何もしない。
- * 新しいレシピは、すでにあれば書かない）。圏外で送れたか分からないまま送り直しても、二重にならない。
- */
-function runSave(hid: string, save: PendingSave): Promise<void> {
-  const dates = datesOf(save.ops);
-  const menuRef = (dateKey: string): DocumentReference => doc(db, `households/${hid}/menus`, dateKey);
-  const recipeRef = (id: string): DocumentReference => doc(db, `households/${hid}/recipes`, id);
-  const creates = save.recipes.filter((r) => r.create);
-  return runTransaction(db, async (tx: Transaction) => {
-    // transaction では、読むのを書くより先に済ませる
-    const snaps = await Promise.all(dates.map((dateKey) => tx.get(menuRef(dateKey))));
-    const created = await Promise.all(creates.map((r) => tx.get(recipeRef(r.id))));
-    const server: Menus = {};
-    snaps.forEach((snap, i) => {
-      if (snap.exists()) server[dates[i]] = (snap.data().items ?? []) as MenuItem[];
-    });
-    const result = applyMenuOps(server, save.ops);
-    creates.forEach((r, i) => {
-      if (!created[i].exists()) tx.set(recipeRef(r.id), r.create as Record<string, unknown>);
-    });
-    save.recipes.forEach((r) => {
-      if (r.create) return;
-      const fields: Record<string, unknown> = { ...(r.update ?? {}) };
-      (r.remove ?? []).forEach((field) => { fields[field] = deleteField(); });
-      if (Object.keys(fields).length > 0) tx.update(recipeRef(r.id), fields);
-    });
-    dates.forEach((dateKey, i) => {
-      const items = result[dateKey];
-      if (!items) {
-        if (snaps[i].exists()) tx.delete(menuRef(dateKey));
-      } else if (JSON.stringify(items) !== JSON.stringify(server[dateKey])) {
-        tx.set(menuRef(dateKey), menuDocData(items));
-      }
-    });
-  });
-}
 
 /**
  * Firestoreとmenus・recipes・categoriesをリアルタイム同期するHook
@@ -148,7 +102,7 @@ export function useFirestore(householdId: string | null) {
       while (queueHouseholdRef.current === hid && saveQueueRef.current.length > 0) {
         const save = saveQueueRef.current[0];
         try {
-          await runSave(hid, save);
+          await runSave(db, hid, save);
         } catch (err: unknown) {
           if (queueHouseholdRef.current !== hid) return;
           if ((err as { code?: string } | null)?.code === "unavailable") {
@@ -164,7 +118,9 @@ export function useFirestore(householdId: string | null) {
         }
         if (queueHouseholdRef.current !== hid) return;
         saveQueueRef.current = saveQueueRef.current.filter((item) => item.key !== save.key);
-        writePendingSaves(hid, saveQueueRef.current);
+        const persisted = writePendingSaves(hid, saveQueueRef.current);
+        // 端末の未保存の一覧から外したのを書き終えてから、印を消す（先に消すと、アプリが落ちたときに送り直して二重になり得る）
+        void persisted.then((ok) => (ok ? deleteDoc(appliedSaveRef(db, hid, save.key)) : undefined)).catch(() => undefined);
         retryDelayRef.current = RETRY_MIN_MS;
         refreshMenus(hid);
       }

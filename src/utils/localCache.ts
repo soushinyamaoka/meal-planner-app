@@ -91,22 +91,25 @@ export async function readPendingSaves<T>(householdId: string): Promise<T[]> {
   }
 }
 
-export function writePendingSaves<T>(householdId: string, saves: T[]): void {
-  if (suspendedHouseholds.has(householdId)) return;
+/** 書き終わる（失敗も含む）と解決する。書けなかったときは false */
+export function writePendingSaves<T>(householdId: string, saves: T[]): Promise<boolean> {
+  if (suspendedHouseholds.has(householdId)) return Promise.resolve(false);
   const key = pendingSavesKey(householdId);
   let serialized: string | null;
   try {
     serialized = saves.length === 0 ? null : JSON.stringify(saves);
   } catch {
-    return;
+    return Promise.resolve(false);
   }
   // 前の書き込みが終わってから書く（古い内容で上書きしない）
   const previous = pendingSavesWrites.get(key) ?? Promise.resolve();
+  let ok = false;
   const write = previous.then(async () => {
     if (suspendedHouseholds.has(householdId)) return;
     try {
       if (serialized === null) await AsyncStorage.removeItem(key);
       else await AsyncStorage.setItem(key, serialized);
+      ok = true;
     } catch {
       // 覚えておけなくても、開いている間の保存は続ける
     }
@@ -115,6 +118,7 @@ export function writePendingSaves<T>(householdId: string, saves: T[]): void {
   void write.finally(() => {
     if (pendingSavesWrites.get(key) === write) pendingSavesWrites.delete(key);
   });
+  return write.then(() => ok);
 }
 
 export async function clearHouseholdCache(householdId: string): Promise<void> {
