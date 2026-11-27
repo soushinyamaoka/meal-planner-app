@@ -3,9 +3,9 @@
 record_type: client_release
 client_release_id: 20261127-MEALPLANNER-002
 app: meal-planner-app
-status: approved
+status: delivered
 source_commit: 8cc49372c39c98f2fb405e075cd95582bfb8a1b9
-distribution_status: not_started
+distribution_status: published
 release_gate: user_approved
 server_change_notice: なし（クライアントのみ。サーバー・APIの変更はない。meal-api 第2段階（書き込みの有効化）の前提1）
 
@@ -48,3 +48,14 @@ server_change_notice: なし（クライアントのみ。サーバー・APIの�
 ## 承認
 
 - app owner: 2026-11-27 承認（「良いです」）
+
+## 配信後の記録
+
+配信日: 2026-11-27 JST。実施主体: Claude。配信時の working tree は clean、HEAD `42ed97c`（本記録の計画commit）は実remote mainと一致し、source `8cc4937` 以降の差分は `ops/` のみ。`--environment preview`、`--non-interactive`、どちらも exit 0。
+
+| channel | update group ID | Android update ID | iOS update ID | runtime |
+|---|---|---|---|---|
+| android-internal | `156075e7-209e-4770-a777-c520f1d6bd84` | `01a21b73-16fd-75e7-b811-b1281596e562` | `01a21b73-16fd-785f-9da2-39a71efbdf1f` | `exposdk:58.0.0` |
+| default | `18a4fcc5-08af-45d0-b710-bb6031dd165c` | `01a21b73-c141-76a4-8358-9f9f762282c3` | `01a21b73-c141-7e7a-92fc-d1902dc7dacd` | `exposdk:58.0.0` |
+
+- 端末確認: 未実施（上の「端末確認（配信後）」1・2）。
