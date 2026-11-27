@@ -21,6 +21,8 @@ export type ApiToken = {
   name: string;
   tokenPrefix: string;
   allowWrite: boolean;
+  /** COOPの注文を見てよいか（家全体の購入履歴のため、既定は見せない） */
+  allowCoop: boolean;
   lastUsedAt: string | null;
   createdAt: string | null;
   owner: { id: string; name: string };
@@ -67,18 +69,33 @@ export type MealApiFeatures = { writes: boolean; coop: boolean };
 
 export async function listApiTokens(): Promise<{ tokens: ApiToken[]; features: MealApiFeatures }> {
   const data = await call<{ tokens: ApiToken[]; features?: MealApiFeatures }>("GET", "/api/api-tokens");
-  // features が無い（古いサーバー）ときは、使えないものとして扱う
-  return { tokens: data.tokens, features: data.features ?? { writes: false, coop: false } };
+  // features・allowCoop が無い（古いサーバー）ときは、使えない・許可していないものとして扱う
+  return {
+    tokens: data.tokens.map(normalizeToken),
+    features: data.features ?? { writes: false, coop: false },
+  };
+}
+
+function normalizeToken(token: ApiToken): ApiToken {
+  return { ...token, allowWrite: token.allowWrite === true, allowCoop: token.allowCoop === true };
 }
 
 /** 発行。戻り値の token（本体）はこの1回しか受け取れない */
-export function createApiToken(name: string, allowWrite: boolean): Promise<{ token: string; apiToken: ApiToken }> {
-  return call("POST", "/api/api-tokens", { name, allowWrite });
+export async function createApiToken(
+  name: string, allowWrite: boolean, allowCoop: boolean,
+): Promise<{ token: string; apiToken: ApiToken }> {
+  // COOPの許可は、付けるときだけ送る（項目を知らない古いサーバーで 422 にしない）
+  const body = allowCoop ? { name, allowWrite, allowCoop } : { name, allowWrite };
+  const data = await call<{ token: string; apiToken: ApiToken }>("POST", "/api/api-tokens", body);
+  return { token: data.token, apiToken: normalizeToken(data.apiToken) };
 }
 
-export async function updateApiToken(id: string, allowWrite: boolean): Promise<ApiToken> {
-  const data = await call<{ apiToken: ApiToken }>("PATCH", `/api/api-tokens/${encodeURIComponent(id)}`, { allowWrite });
-  return data.apiToken;
+/** 送った項目だけ変える */
+export async function updateApiToken(
+  id: string, changes: { allowWrite?: boolean; allowCoop?: boolean },
+): Promise<ApiToken> {
+  const data = await call<{ apiToken: ApiToken }>("PATCH", `/api/api-tokens/${encodeURIComponent(id)}`, changes);
+  return normalizeToken(data.apiToken);
 }
 
 export function revokeApiToken(id: string): Promise<void> {

@@ -42,6 +42,7 @@ export function ExternalApiPanel() {
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [allowWrite, setAllowWrite] = useState(false);
+  const [allowCoop, setAllowCoop] = useState(false);
   const [issuing, setIssuing] = useState(false);
   const [issued, setIssued] = useState<{ name: string; token: string } | null>(null);
   const [copyMsg, setCopyMsg] = useState<string | null>(null);
@@ -80,9 +81,9 @@ export function ExternalApiPanel() {
     if (!trimmed) return;
     setIssuing(true); setError(null); setCopyMsg(null);
     try {
-      const result = await createApiToken(trimmed, allowWrite && features.writes);
+      const result = await createApiToken(trimmed, allowWrite && features.writes, allowCoop && features.coop);
       setIssued({ name: trimmed, token: result.token });
-      setName(""); setAllowWrite(false);
+      setName(""); setAllowWrite(false); setAllowCoop(false);
       await reload();
       // 初めての発行のとき：拒否の通知を受け取れるよう、通知の許可を求める
       if ((await getPushPermission()) === "undetermined") await turnOnPush();
@@ -106,10 +107,10 @@ export function ExternalApiPanel() {
     ]);
   };
 
-  const applyWrite = async (token: ApiToken, value: boolean): Promise<void> => {
+  const applyChange = async (token: ApiToken, changes: { allowWrite?: boolean; allowCoop?: boolean }): Promise<void> => {
     setBusyId(token.id); setError(null);
     try {
-      const updated = await updateApiToken(token.id, value);
+      const updated = await updateApiToken(token.id, changes);
       setTokens((list) => list.map((t) => (t.id === updated.id ? updated : t)));
     } catch (e) {
       setError("切り替えられませんでした: " + errorText(e));
@@ -120,11 +121,29 @@ export function ExternalApiPanel() {
   };
 
   const handleToggleWrite = (token: ApiToken, value: boolean): void => {
-    if (!value) { applyWrite(token, false); return; }
+    if (!value) { applyChange(token, { allowWrite: false }); return; }
     Alert.alert("書き込みを許可しますか？", `「${token.name}」で、献立とレシピの登録・変更ができるようになります。`, [
       { text: "やめる", style: "cancel" },
-      { text: "許可する", onPress: () => applyWrite(token, true) },
+      { text: "許可する", onPress: () => applyChange(token, { allowWrite: true }) },
     ]);
+  };
+
+  // COOPの注文は家全体の購入履歴のため、見せるときは確かめる
+  const confirmCoop = (name: string, onOk: () => void): void => {
+    Alert.alert("COOPの注文を見せますか？", `「${name}」で、家全体のCOOPの購入履歴（注文日・金額・品目）を見られるようになります。`, [
+      { text: "やめる", style: "cancel" },
+      { text: "見せる", onPress: onOk },
+    ]);
+  };
+
+  const handleToggleCoop = (token: ApiToken, value: boolean): void => {
+    if (!value) { applyChange(token, { allowCoop: false }); return; }
+    confirmCoop(token.name, () => applyChange(token, { allowCoop: true }));
+  };
+
+  const handleIssueCoopSwitch = (value: boolean): void => {
+    if (!value) { setAllowCoop(false); return; }
+    confirmCoop(name.trim() || "新しいトークン", () => setAllowCoop(true));
   };
 
   const handleRevoke = (token: ApiToken): void => {
@@ -154,7 +173,7 @@ export function ExternalApiPanel() {
       <Text style={st.desc}>
         AI（Muse など）から、献立・レシピ・保育園の献立を見られるようにします。
         {features.writes ? "献立とレシピの登録・変更も許可できます。" : "献立・レシピの登録・変更は準備中です（今は見るだけ）。"}
-        {features.coop ? "COOPの注文も見られます。" : ""}
+        {features.coop ? "COOPの注文は、許可したトークンだけが見られます。" : ""}
         連携先ごとにトークンを発行して、連携先の設定欄に入れてください。
       </Text>
 
@@ -206,6 +225,15 @@ export function ExternalApiPanel() {
               <Switch value={allowWrite} onValueChange={setAllowWrite} disabled={issuing} />
             </View>
           )}
+          {features.coop && (
+            <View style={st.switchRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={st.switchLabel}>COOPの注文を見せる</Text>
+                <Text style={st.small}>オフ：見せない／オン：家全体のCOOPの購入履歴（注文日・金額・品目）を見られる</Text>
+              </View>
+              <Switch value={allowCoop} onValueChange={handleIssueCoopSwitch} disabled={issuing} />
+            </View>
+          )}
           <TouchableOpacity
             style={[st.primaryBtn, (!name.trim() || issuing) && st.btnDisabled]}
             onPress={handleIssue}
@@ -231,6 +259,7 @@ export function ExternalApiPanel() {
                 <Text style={[st.badge, t.allowWrite ? st.badgeWrite : st.badgeRead]}>
                   {t.allowWrite ? "書き込み可" : "見るだけ"}
                 </Text>
+                {t.allowCoop && <Text style={[st.badge, st.badgeWrite]}>COOP可</Text>}
               </View>
               <Text style={st.small}>
                 {t.tokenPrefix}…　発行：{t.isMine ? "自分" : `${t.owner.name}さん`}
@@ -255,6 +284,18 @@ export function ExternalApiPanel() {
                   <Text style={st.revokeText}>取り消す</Text>
                 </TouchableOpacity>
               </View>
+              {/* COOP連携を止めている間は、許可を外すことだけできる */}
+              {(features.coop || t.allowCoop) && (
+                <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4 }}>
+                  <Text style={st.switchLabel}>COOPの注文を見せる</Text>
+                  <Switch
+                    value={t.allowCoop}
+                    onValueChange={(v) => handleToggleCoop(t, v)}
+                    disabled={busyId !== null || (!features.coop && !t.allowCoop)}
+                    style={{ marginLeft: 8 }}
+                  />
+                </View>
+              )}
             </View>
           ))}
 
