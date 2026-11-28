@@ -3,9 +3,9 @@
 record_type: client_release
 client_release_id: 20261128-MEALPLANNER-001
 app: meal-planner-app
-status: planned
+status: delivered
 source_commit: 20530d0
-distribution_status: not_published
+distribution_status: published
 release_gate: user_approved
 server_change_notice: meal-api 20261127-MEALAPI-003（第4版 技術受理。本配信と全端末の確認は、その本番反映の前提「反映の順序」の 2・3。本配信だけではサーバーは変わらない）
 
@@ -55,3 +55,18 @@ Firestore のルールは変えない（`appliedSaves` は世帯のメンバー�
 ## 承認
 
 - app owner: 2026-11-28 承認（「良いです」）
+
+## 配信後の記録
+
+配信日: 2026-11-28 JST。実施主体: Claude。配信時の working tree は clean、HEAD `948a345`（本記録の計画commit）は実remote mainと一致し、source `20530d0` 以降の差分は `ops/` のみ。`--environment preview`、`--non-interactive`、どちらも exit 0。
+
+| channel | update group ID | Android update ID | iOS update ID | runtime |
+|---|---|---|---|---|
+| android-internal | `25dfcab0-193a-4d7a-a4a0-78d4b0d6f542` | `01a21f74-c6dd-74da-9979-fc8f1b96e9fe` | `01a21f74-c6dd-7738-92b8-c423f6ac8a2a` | `exposdk:58.0.0` |
+| default | `ce7002d4-a92b-445b-911b-6546b4fd7a89` | `01a21f76-757a-7f15-9552-8c2f69afa160` | `01a21f76-757a-7377-801f-3d2f3e3e4577` | `exposdk:58.0.0` |
+
+### 端末ごとの確認（家族の全端末）
+
+| 端末（持ち主・機種。個人を特定する情報は書かない） | 1 更新 | 2 帯が出る | 3 解除後に残る | 4 外した | 確認日 |
+|---|---|---|---|---|---|
+| （未実施） | | | | | |
