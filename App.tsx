@@ -48,7 +48,7 @@ function ExternalNoticeLayout({ children, feed, visible, onOpen, onClose }: {
 export default function App() {
   const { user, loading: authLoading, authLoading: signingIn, error: authError, setError: clearAuthError, signIn, signUp, resetPassword, logout } = useAuth();
   const { household, loadingHousehold, pendingInvite, loadError: householdError, createHousehold, joinHousehold, declineInvite, inviteByEmail } = useHousehold(user);
-  const { menus, updateMenus, recipes, setRecipes, checkRecipeUsed, removeRecipe, categories, setCategories, loadingData, loadError: dataError, saveError, dismissSaveFailure, waitingForNetwork } = useFirestore(household?.id ?? null);
+  const { menus, updateMenus, recipes, setRecipes, checkRecipeUsed, loadOldestMenuDate, loadMenusInRange, removeRecipe, categories, setCategories, loadingData, loadError: dataError, saveError, dismissSaveFailure, waitingForNetwork } = useFirestore(household?.id ?? null);
   const { nurseryMenus, loadingNurseryMenus, nurseryMenuError } = useNurseryMenus(household?.id ?? null);
   const { proposals, proposalError, markOpened, dismissProposal, recordAdoptions } = useMealProposals(household?.id ?? null);
   const [openProposalId, setOpenProposalId] = useState<string | null>(null);
@@ -152,6 +152,13 @@ export default function App() {
   }
 
   // ─── ハンドラー ───────────────────────────────────────────────────────────────
+  // 過去の献立の料理：レシピがあれば見るだけで開く（「献立に追加」で、これからの日に足せる）。過去の献立は変えない
+  const handlePastChipTap = (item: MenuItem): void => {
+    const recipe = (item.recipeId ? recipes.find(r => r.id === item.recipeId) : undefined)
+      ?? recipes.find(r => r.name === item.name && r.showInList !== false);
+    if (recipe) setViewRecipe(recipe);
+  };
+
   const handleChipTap = (dateKey: string, index: number, item: MenuItem): void => {
     if (item.recipeId) {
       const recipe = recipes.find(r => r.id === item.recipeId);
@@ -291,7 +298,9 @@ export default function App() {
           )}
           <MealsTab menus={menus} updateMenus={updateMenus} recipes={recipes}
             onChipTap={handleChipTap}
-            onManualAdd={(dateKey) => setModalState({ mode: "create-for-meal", dateKey, prefillName: "" })} />
+            onManualAdd={(dateKey) => setModalState({ mode: "create-for-meal", dateKey, prefillName: "" })}
+            loadOldestMenuDate={loadOldestMenuDate} loadMenusInRange={loadMenusInRange}
+            onPastChipTap={handlePastChipTap} />
         </>
       )}
       {tab === "nursery" && (

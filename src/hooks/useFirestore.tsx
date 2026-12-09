@@ -8,8 +8,11 @@ import {
   updateDoc,
   deleteDoc,
   deleteField,
+  getDocs,
   getDocsFromServer,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   where,
   writeBatch,
@@ -403,6 +406,28 @@ export function useFirestore(householdId: string | null) {
     }
   }, [householdId]);
 
+  // ─── 過去の献立（読むだけ） ─────────────────────────────────────────────────
+  // 常に同期するのは過去7日まで。それより前は「過去の献立」の画面で、月ごとにその都度読む。
+  /** いちばん古い献立の日付（献立が1つも無ければ null） */
+  const loadOldestMenuDate = useCallback(async (): Promise<string | null> => {
+    if (!householdId) return null;
+    const snap = await getDocs(query(collection(db, `households/${householdId}/menus`), orderBy(documentId()), limit(1)));
+    return snap.empty ? null : snap.docs[0].id;
+  }, [householdId]);
+
+  /** from〜to（YYYY-MM-DD、両端を含む）の献立 */
+  const loadMenusInRange = useCallback(async (from: string, to: string): Promise<Menus> => {
+    if (!householdId) return {};
+    const snap = await getDocs(query(
+      collection(db, `households/${householdId}/menus`),
+      where(documentId(), ">=", from),
+      where(documentId(), "<=", to)
+    ));
+    const result: Menus = {};
+    snap.docs.forEach((d) => { result[d.id] = (d.data().items ?? []) as MenuItem[]; });
+    return result;
+  }, [householdId]);
+
   // keepData: true なら一覧から外すだけ（データは残す）、false なら物理削除する。
   const removeRecipe = useCallback((recipeId: string, keepData: boolean): void => {
     if (keepData) {
@@ -476,6 +501,8 @@ export function useFirestore(householdId: string | null) {
     updateMenus,
     setRecipes,
     checkRecipeUsed,
+    loadOldestMenuDate,
+    loadMenusInRange,
     removeRecipe,
     setCategories,
   };

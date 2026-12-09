@@ -1,9 +1,10 @@
 import React, { useState, useRef } from "react";
 import { View, Text, ScrollView, TouchableOpacity, Modal, StyleSheet, Animated } from "react-native";
-import { getDateKey, getDayLabel, formatDate, genFutureDates, genArchiveDates, getEmoji, genId } from "../utils/helpers";
+import { getDateKey, getDayLabel, formatDate, genFutureDates, getEmoji, genId } from "../utils/helpers";
 import { Recipe, MenuItem, Menus } from "../types";
 import { s } from "../styles/appStyles";
 import { refOf, UpdateMenus } from "../utils/menuOps";
+import { PastMenus } from "../components/PastMenus";
 
 // ═══════════════════════════════════════════
 // Meals Tab
@@ -14,12 +15,16 @@ type MealsTabProps = {
   recipes: Recipe[];
   onChipTap: (dateKey: string, index: number, item: MenuItem) => void;
   onManualAdd: (dateKey: string) => void;
+  loadOldestMenuDate: () => Promise<string | null>;
+  loadMenusInRange: (from: string, to: string) => Promise<Menus>;
+  /** 過去の献立の料理をタップ（読むだけ。献立は変えない） */
+  onPastChipTap: (item: MenuItem) => void;
 };
 
-export function MealsTab({ menus, updateMenus, recipes, onChipTap, onManualAdd }: MealsTabProps) {
+export function MealsTab({ menus, updateMenus, recipes, onChipTap, onManualAdd, loadOldestMenuDate, loadMenusInRange, onPastChipTap }: MealsTabProps) {
   const [addingDate, setAddingDate] = useState<string | null>(null);
   const [addMode, setAddMode] = useState<"recipe" | null>(null);
-  const [archiveOpen, setArchiveOpen] = useState<boolean>(false);
+  const [showPast, setShowPast] = useState<boolean>(false);
   const [swapSourceDate, setSwapSourceDate] = useState<string | null>(null);
   const [moveItem, setMoveItem] = useState<{ dateKey: string; index: number; item: MenuItem } | null>(null);
   // 📖はレシピが実在し、献立専用でない場合のみ表示（削除済みレシピへの参照では出さない）
@@ -29,7 +34,6 @@ export function MealsTab({ menus, updateMenus, recipes, onChipTap, onManualAdd }
     return !!recipe && recipe.showInList !== false;
   };
   const futureDates = genFutureDates();
-  const archiveDates = genArchiveDates();
   const todayKey = getDateKey(new Date());
   const futureDateKeys = futureDates.map(d => getDateKey(d));
   const hasUpcomingMeal = futureDates.slice(1).some(d => (menus[getDateKey(d)] || []).length > 0);
@@ -59,7 +63,6 @@ export function MealsTab({ menus, updateMenus, recipes, onChipTap, onManualAdd }
     setAddingDate(null); setAddMode(null);
   };
   const handleCancel = (): void => { setAddingDate(null); setAddMode(null); };
-  const archiveHasData = archiveDates.some(d => menus[getDateKey(d)]?.length > 0);
 
   // 日にち長押し → swap選択 / swap実行
   const handleDateLongPress = (key: string): void => {
@@ -252,6 +255,13 @@ export function MealsTab({ menus, updateMenus, recipes, onChipTap, onManualAdd }
     );
   };
 
+  if (showPast) {
+    return (
+      <PastMenus menus={menus} recipes={recipes} loadOldestMenuDate={loadOldestMenuDate}
+        loadMenusInRange={loadMenusInRange} onChipTap={onPastChipTap} onBack={() => setShowPast(false)} />
+    );
+  }
+
   return (
     <View style={{ flex: 1 }}>
       {swapSourceDate && (
@@ -287,14 +297,10 @@ export function MealsTab({ menus, updateMenus, recipes, onChipTap, onManualAdd }
         </View>
 
         <View style={{ marginTop: 20 }}>
-          <TouchableOpacity style={s.archiveToggle} onPress={() => setArchiveOpen(!archiveOpen)}>
-            <Text style={{ fontSize: 12, color: "#a09585" }}>{archiveOpen ? "▾" : "▸"}</Text>
-            <Text style={{ fontSize: 13, fontWeight: "500", color: "#8a7e72" }}> アーカイブ（過去7日間）</Text>
-            {!archiveOpen && archiveHasData && (
-              <View style={s.archiveBadge}><Text style={{ fontSize: 10, color: "#c9a88c" }}>記録あり</Text></View>
-            )}
+          <TouchableOpacity style={s.archiveToggle} onPress={() => { setSwapSourceDate(null); setAddingDate(null); setShowPast(true); }}>
+            <Text style={{ fontSize: 13, fontWeight: "500", color: "#8a7e72" }}>📅 過去の献立</Text>
+            <Text style={{ marginLeft: "auto", fontSize: 14, color: "#a09585" }}>›</Text>
           </TouchableOpacity>
-          {archiveOpen && archiveDates.map((d, i) => renderCard(d, i, true))}
         </View>
       </ScrollView>
       {moveItem && (
