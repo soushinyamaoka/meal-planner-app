@@ -7,6 +7,7 @@ export default {
     version: "1.0.0",
     orientation: "portrait",
     userInterfaceStyle: "light",
+    icon: "./assets/icon.png",
     newArchEnabled: true,
     splash: {
       backgroundColor: "#faf5ef",
@@ -19,7 +20,8 @@ export default {
     },
     android: {
       adaptiveIcon: {
-        backgroundColor: "#faf5ef",
+        foregroundImage: "./assets/adaptive-icon.png",
+        backgroundColor: "#d4725c",
       },
       package: IS_DEV
         ? "com.yourname.mealplanner.dev"
