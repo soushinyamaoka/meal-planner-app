@@ -58,4 +58,4 @@ server_change_notice: なし（クライアントのみ。サーバー・API・F
 | android-internal | `5b6b2a48-7410-483a-b51c-d69c0ba588dd` | `01a2598c-df50-7600-9611-540beee5d9c6` | `01a2598c-df50-7ab6-88bf-74ca91b3bd72` | `exposdk:58.0.0` |
 | default | `3e680a80-182d-4e40-8509-f05a4c12fab3` | `01a2598d-d838-7325-9fe0-86ebd0dcb0b5` | `01a2598d-d838-7f37-9d82-f90873fd78ad` | `exposdk:58.0.0` |
 
-- 端末確認: 未実施。
+- 端末確認（2026-12-09、app owner）: OK。「📅 過去の献立」で月を選んでスクロールして見られることを確認した。
