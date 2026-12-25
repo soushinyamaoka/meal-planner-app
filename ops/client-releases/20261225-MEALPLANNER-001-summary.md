@@ -3,9 +3,9 @@
 record_type: client_release
 client_release_id: 20261225-MEALPLANNER-001
 app: meal-planner-app
-status: planned
+status: delivered
 source_commit: 800b88f
-distribution_status: not_published
+distribution_status: published
 release_gate: user_approved
 server_change_notice: なし（クライアントのみ。サーバー・API・Firestore のルールの変更はない）
 
@@ -53,3 +53,15 @@ server_change_notice: なし（クライアントのみ。サーバー・API・F
 ## 承認
 
 - app owner: 2026-12-25 承認（「良いです」）
+
+## 配信後の記録
+
+配信日: 2026-12-25 JST。実施主体: Claude。配信時の working tree は clean、HEAD `22e08d7`（本記録の計画commit）は実remote mainと一致し、source `800b88f` 以降の差分は `ops/` のみ。
+
+| channel | update group ID | Android update ID | iOS update ID | runtime |
+|---|---|---|---|---|
+| android-internal | `ddab180a-9dac-4b71-9625-489f9cef5445` | `01a2abfa-bda1-7ac9-a50f-e3f09236bc77` | `01a2abfa-bda1-76f9-a9d5-ccccfda37aaa` | `exposdk:58.0.0` |
+| default | `59f32c19-f8ee-478b-83a2-b8447a9c566d` | `01a2abfd-0377-7abe-bad3-d1346827aa51` | `01a2abfd-0377-793c-86c2-43804b87cb69` | `exposdk:58.0.0` |
+
+- `default` は、`eas update` が Expo への接続の切断（ECONNRESET）で3回失敗したため、配信済みの android-internal の update group を `eas update:republish --destination-channel default` で複製した。中身は同じ。両channelとも、この配信が最新になっていることを `eas channel:view` で確かめた。
+- 端末確認: 未実施。
