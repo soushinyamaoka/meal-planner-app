@@ -6,7 +6,9 @@ import { fetchRecipeTitle, extractRecipe } from "../api";
 import { Recipe, RecipeFormData, RecipeCategory } from "../types";
 import { s } from "../styles/appStyles";
 import { useBack } from "../hooks/useBack";
-import { DirtyRef, useDiscardGuard, useReportDirty } from "../hooks/useDiscardGuard";
+import { DirtyRef, confirmDiscard, useReportDirty } from "../hooks/useDiscardGuard";
+import { confirmOverwrite } from "../utils/confirmOverwrite";
+import { mergeRecipeEdit } from "../utils/recipeEdit";
 import { WebSearchRecipe } from "../components/RecipeShared";
 
 // ═══════════════════════════════════════════
@@ -20,16 +22,18 @@ type RecipesTabProps = {
   onViewRecipe: (recipe: Recipe) => void;
   editingRecipe: Recipe | "new" | "websearch" | null;
   setEditingRecipe: React.Dispatch<React.SetStateAction<Recipe | "new" | "websearch" | null>>;
+  /** フォームに入力があるか（別のタブを押したときの確認に App も使う） */
+  dirtyRef: DirtyRef;
   onAddToMeal: (recipe: Recipe) => void;
   categories: RecipeCategory[];
   setCategories: React.Dispatch<React.SetStateAction<RecipeCategory[]>>;
 };
 
-export function RecipesTab({ recipes, setRecipes, checkRecipeUsed, removeRecipe, onViewRecipe, editingRecipe, setEditingRecipe, onAddToMeal, categories, setCategories }: RecipesTabProps) {
+export function RecipesTab({ recipes, setRecipes, checkRecipeUsed, removeRecipe, onViewRecipe, editingRecipe, setEditingRecipe, dirtyRef, onAddToMeal, categories, setCategories }: RecipesTabProps) {
   const [filterCatId, setFilterCatId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   // フォームを閉じる（入力があれば確認する）。Android の「戻る」も同じ
-  const { dirtyRef, guardedClose } = useDiscardGuard(() => setEditingRecipe(null));
+  const guardedClose = (): void => confirmDiscard(dirtyRef, () => setEditingRecipe(null));
   useBack(editingRecipe !== null, guardedClose);
 
   const listedRecipes = recipes.filter(r => r.showInList !== false);
@@ -38,6 +42,24 @@ export function RecipesTab({ recipes, setRecipes, checkRecipeUsed, removeRecipe,
     ? listedRecipes.filter(r => r.categoryIds?.includes(filterCatId))
     : listedRecipes
   ).filter(r => q === "" || r.name.toLowerCase().includes(q));
+
+  const saveForm = (edited: RecipeFormData): void => {
+    if (!editingRecipe || editingRecipe === "websearch") return;
+    if (editingRecipe === "new") {
+      setRecipes(p => [...p, { ...edited, id: genId() }]);
+      setEditingRecipe(null);
+      return;
+    }
+    // 自分が変えた項目だけを、いまの最新のレシピに当てる
+    const base = editingRecipe;
+    const latest = recipes.find(r => r.id === base.id);
+    confirmOverwrite(latest ? mergeRecipeEdit(base, edited, latest).conflicts : [], () => {
+      setRecipes(p => p.some(r => r.id === base.id)
+        ? p.map(r => r.id === base.id ? mergeRecipeEdit(base, edited, r).merged : r)
+        : [...p, { ...edited, id: base.id }]); // 開いている間に消されていたら、入力した内容で作り直す
+      setEditingRecipe(null);
+    });
+  };
 
   if (editingRecipe === "websearch") {
     return (
@@ -62,12 +84,7 @@ export function RecipesTab({ recipes, setRecipes, checkRecipeUsed, removeRecipe,
           <RecipeFormFull recipe={editingRecipe === "new" ? null : editingRecipe}
             categories={categories}
             setCategories={setCategories}
-            setRecipes={setRecipes}
-            onSave={(r) => {
-              if (editingRecipe === "new") setRecipes(p => [...p, { ...r, id: genId() } as Recipe]);
-              else setRecipes(p => p.map(x => x.id === r.id ? { ...r, id: r.id! } as Recipe : x));
-              setEditingRecipe(null);
-            }}
+            onSave={saveForm}
             onCancel={guardedClose}
             dirtyRef={dirtyRef}
             checkUsed={editingRecipe !== "new" ? () => checkRecipeUsed(editingRecipe) : null}
@@ -274,10 +291,9 @@ type RecipeFormFullProps = {
   checkUsed?: (() => Promise<boolean>) | null;
   categories: RecipeCategory[];
   setCategories: React.Dispatch<React.SetStateAction<RecipeCategory[]>>;
-  setRecipes: React.Dispatch<React.SetStateAction<Recipe[]>>;
 };
 
-function RecipeFormFull({ recipe, onSave, onCancel, dirtyRef, onDelete, checkUsed, categories, setCategories, setRecipes }: RecipeFormFullProps) {
+function RecipeFormFull({ recipe, onSave, onCancel, dirtyRef, onDelete, checkUsed, categories, setCategories }: RecipeFormFullProps) {
   const [name, setName] = useState(recipe?.name || "");
   const [url, setUrl] = useState(recipe?.url || "");
   const [ingredients, setIngredients] = useState(recipe?.ingredients?.join("\n") || "");
@@ -332,14 +348,9 @@ function RecipeFormFull({ recipe, onSave, onCancel, dirtyRef, onDelete, checkUse
     setSelectedCatIds(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id]);
   };
   const handleDeleteCategory = (id: string): void => {
+    // 各レシピに付いている分も、setCategories がまとめて外す
     setCategories(p => p.filter(c => c.id !== id));
     setSelectedCatIds(p => p.filter(x => x !== id));
-    // 全レシピのcategoryIdsからも削除（孤立参照のクリーンアップ）
-    setRecipes(p => p.map(r =>
-      r.categoryIds?.includes(id)
-        ? { ...r, categoryIds: r.categoryIds.filter(c => c !== id) }
-        : r
-    ));
   };
 
   const handleSave = (): void => {

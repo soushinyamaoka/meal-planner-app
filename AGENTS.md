@@ -22,7 +22,7 @@
 Firestoreは `undefined` を含むフィールドを書き込めない。
 
 - オブジェクトリテラルに `undefined` を入れない。省略可能フィールドは条件に応じてプロパティ自体を含めない。
-- 省略可能フィールドを含むデータは、`setDoc` / `updateDoc` の前に `src/hooks/useFirestore.tsx` の `stripUndefined` を通す。
+- 省略可能フィールドを含むデータは、`setDoc` / `updateDoc` の前に `src/utils/pendingSaves.ts` の `stripUndefined` を通す。
 - Firestoreへの書き込みを変更したら、省略可能フィールドの生成・更新経路を確認する。
 
 ```ts

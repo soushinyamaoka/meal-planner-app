@@ -4,10 +4,7 @@ import {
   collection,
   documentId,
   doc,
-  setDoc,
-  updateDoc,
   deleteDoc,
-  deleteField,
   getDocsFromServer,
   limit,
   onSnapshot,
@@ -23,25 +20,10 @@ import { ARCHIVE_DAYS, DAYS_AFTER, getDateKey } from "../utils/helpers";
 import { readLocalCache, readPendingSaves, writeLocalCacheDebounced, writePendingSaves } from "../utils/localCache";
 import { isRecipeUsedInMenus } from "../utils/recipeUsage";
 import { MenuOp, applyMenuOps, expandSwapDays } from "../utils/menuOps";
-import { REMOVED, RecipeChanges, hasChanges, recipeChanges } from "../utils/recipeDiff";
-import { PendingSave, RecipeWrite, applyPendingRecipes, isPendingSave, toRecipeWrite } from "../utils/pendingSaves";
+import { CategoryWrite, PendingSave, RecipeWrite, applyPendingCategories, applyPendingRecipes, isPendingSave, toCategoryWrites, toRecipeWrite } from "../utils/pendingSaves";
 import { appliedSaveRef, runSave } from "../utils/menuSave";
 import { useTodayKey } from "./useTodayKey";
 import { isNetworkError, withTimeout } from "../utils/network";
-
-/** Firestoreに書き込む前に undefined のフィールドを除去する */
-function stripUndefined<T extends object>(obj: T): Partial<T> {
-  return Object.fromEntries(
-    Object.entries(obj).filter(([, v]) => v !== undefined)
-  ) as Partial<T>;
-}
-
-/** recipeChanges の結果を Firestore に書ける形にする（消えた項目は deleteField()） */
-function toFirestoreChanges(changes: RecipeChanges): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(changes).map(([key, value]) => [key, value === REMOVED ? deleteField() : value])
-  );
-}
 
 /** 圏外で送れなかった保存を送り直す間隔（電波が戻ったとき・アプリを開き直したときは待たずに送る） */
 const RETRY_MIN_MS = 5_000;
@@ -69,8 +51,8 @@ async function isLoginReady(): Promise<boolean> {
  * Firestoreとmenus・recipes・categoriesをリアルタイム同期するHook
  *
  * 献立は updateMenus（操作で保存。transaction でサーバーの最新の内容に当てる）。
- * setRecipes / setCategories は React.Dispatch と同じシグネチャで、ローカル状態の即時更新と
- * Firestoreへの非同期書き込み（レシピは変わった項目だけ）を同時に行う。
+ * setRecipes / setCategories は React.Dispatch と同じシグネチャで、変わった項目だけを保存する。
+ * どれも画面はすぐに変え、保存は端末に覚えてから同じ列で古い順に送る（圏外でも、アプリを閉じても消えない）。
  */
 export function useFirestore(householdId: string | null) {
   const [menus, setMenusLocal] = useState<Menus>({});
@@ -79,18 +61,29 @@ export function useFirestore(householdId: string | null) {
   const [loadingData, setLoadingData] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveFailure, setSaveFailure] = useState<{ householdId: string } | null>(null);
-  const currentHouseholdIdRef = useRef(householdId);
-  currentHouseholdIdRef.current = householdId;
+  // 表示中のレシピ・カテゴリの最新。続けて変更しても前の変更を踏まえられるよう、必ず showRecipes / showCategories で変える
   const recipesRef = useRef(recipes);
-  recipesRef.current = recipes;
+  const categoriesRef = useRef(categories);
+  const showRecipes = (next: Recipe[]): void => {
+    if (JSON.stringify(recipesRef.current) === JSON.stringify(next)) return;
+    recipesRef.current = next;
+    setRecipesLocal(next);
+  };
+  const showCategories = (next: RecipeCategory[]): void => {
+    if (JSON.stringify(categoriesRef.current) === JSON.stringify(next)) return;
+    categoriesRef.current = next;
+    setCategoriesLocal(next);
+  };
   const menusRef = useRef(menus);
   menusRef.current = menus;
-  // サーバー（Firestore）から届いた最新の献立と、まだサーバーに届いていない保存（献立の操作＋レシピ）。
+  // サーバー（Firestore）から届いた最新の献立と、まだサーバーに届いていない保存（献立の操作・レシピ・カテゴリ）。
   // 保存の途中に別の更新が届いても、表示から自分の変更が消えないよう、届いた献立に未保存の操作を当てて表示する。
   // 保存は古い順に1つずつ送る。圏外で送れないときは端末に覚えておき（アプリを閉じても残る）、
   // 電波が戻ったら同じ操作をサーバーの最新の献立に当てて送る。1日分をまるごと上書きはしない
   // （圏外の間に Muse や別の端末が足した料理を消さない）。
   const lastServerMenusRef = useRef<Menus | null>(null);
+  const lastServerRecipesRef = useRef<Recipe[] | null>(null);
+  const lastServerCategoriesRef = useRef<RecipeCategory[] | null>(null);
   const menusReceivedRef = useRef(false);
   const todayKey = useTodayKey();
   const saveQueueRef = useRef<PendingSave[]>([]);
@@ -111,6 +104,12 @@ export function useFirestore(householdId: string | null) {
     if (!server || queueHouseholdRef.current !== hid) return;
     const data = applyMenuOps(server, pendingMenuOps());
     setMenusLocal((prev) => (JSON.stringify(prev) === JSON.stringify(data) ? prev : data));
+  };
+
+  // 保存に失敗したレシピ・カテゴリの変更を、届いている最新の内容に戻す（残りの未保存の分は当てたまま）
+  const restoreFromServer = (): void => {
+    if (lastServerRecipesRef.current) showRecipes(applyPendingRecipes(lastServerRecipesRef.current, saveQueueRef.current));
+    if (lastServerCategoriesRef.current) showCategories(applyPendingCategories(lastServerCategoriesRef.current, saveQueueRef.current));
   };
 
   const clearRetry = (): void => {
@@ -138,6 +137,7 @@ export function useFirestore(householdId: string | null) {
         const ready = await isLoginReady();
         if (queueHouseholdRef.current !== hid) return;
         if (!ready) { scheduleRetry(); return; }
+        let failed = false;
         try {
           await withTimeout(runSave(db, hid, save), SAVE_TIMEOUT_MS);
         } catch (err: unknown) {
@@ -148,7 +148,8 @@ export function useFirestore(householdId: string | null) {
             return;
           }
           // 圏外以外の失敗（権限・データの不整合など）は送り直しても直らないので、外して知らせる
-          console.error("[useFirestore] menu save failed:", err);
+          console.error("[useFirestore] save failed:", err);
+          failed = true;
           setSaveFailure({ householdId: hid });
         }
         if (queueHouseholdRef.current !== hid) return;
@@ -158,6 +159,7 @@ export function useFirestore(householdId: string | null) {
         void persisted.then((ok) => (ok && !timedOutSavesRef.current.has(save.key) ? deleteDoc(appliedSaveRef(db, hid, save.key)) : undefined)).catch(() => undefined);
         retryDelayRef.current = RETRY_MIN_MS;
         refreshMenus(hid);
+        if (failed) restoreFromServer();
       }
       if (queueHouseholdRef.current === hid) setWaitingForNetwork(false);
     } finally {
@@ -189,10 +191,13 @@ export function useFirestore(householdId: string | null) {
     saveQueueRef.current = [];
     retryDelayRef.current = RETRY_MIN_MS;
 
+    lastServerRecipesRef.current = null;
+    lastServerCategoriesRef.current = null;
+    showRecipes([]);
+    showCategories([]);
+
     if (!householdId) {
       setMenusLocal({});
-      setRecipesLocal([]);
-      setCategoriesLocal([]);
       setLoadingData(false);
       setLoadError(null);
       return;
@@ -201,8 +206,6 @@ export function useFirestore(householdId: string | null) {
     setLoadError(null);
     lastServerMenusRef.current = null;
     setMenusLocal({});
-    setRecipesLocal([]);
-    setCategoriesLocal([]);
     const base = `households/${householdId}`;
     let active = true;
     menusReceivedRef.current = false;
@@ -231,14 +234,10 @@ export function useFirestore(householdId: string | null) {
       } else {
         refreshMenus(householdId);
       }
-      if (!snapshotReceived.recipes && cachedRecipes !== null) {
-        setRecipesLocal(applyPendingRecipes(cachedRecipes, saveQueueRef.current));
-      } else {
-        setRecipesLocal((prev) => applyPendingRecipes(prev, saveQueueRef.current));
-      }
-      if (!snapshotReceived.categories && cachedCategories !== null) {
-        setCategoriesLocal(cachedCategories);
-      }
+      showRecipes(applyPendingRecipes(
+        !snapshotReceived.recipes && cachedRecipes !== null ? cachedRecipes : recipesRef.current, saveQueueRef.current));
+      showCategories(applyPendingCategories(
+        !snapshotReceived.categories && cachedCategories !== null ? cachedCategories : categoriesRef.current, saveQueueRef.current));
       setLoadingData(false);
       void flushRef.current();
     });
@@ -259,10 +258,8 @@ export function useFirestore(householdId: string | null) {
         snapshotReceived.recipes = true;
         const serverRecipes = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Recipe));
         // 送れていない保存のレシピ（圏外で作った・直したもの）も、表示からは消さない
-        const data = applyPendingRecipes(serverRecipes, saveQueueRef.current);
-        setRecipesLocal((prev) =>
-          JSON.stringify(prev) === JSON.stringify(data) ? prev : data
-        );
+        lastServerRecipesRef.current = serverRecipes;
+        showRecipes(applyPendingRecipes(serverRecipes, saveQueueRef.current));
         writeLocalCacheDebounced(householdId, "recipes", serverRecipes);
         setLoadingData(false);
       },
@@ -277,9 +274,8 @@ export function useFirestore(householdId: string | null) {
         if (snap.metadata.fromCache && !snapshotReceived.categories) return;
         snapshotReceived.categories = true;
         const data = snap.docs.map((d) => ({ id: d.id, name: d.data().name as string }));
-        setCategoriesLocal((prev) =>
-          JSON.stringify(prev) === JSON.stringify(data) ? prev : data
-        );
+        lastServerCategoriesRef.current = data;
+        showCategories(applyPendingCategories(data, saveQueueRef.current));
         writeLocalCacheDebounced(householdId, "categories", data);
         setLoadingData(false);
 
@@ -358,16 +354,22 @@ export function useFirestore(householdId: string | null) {
     await batch.commit();
   };
 
-  // Firestore may keep writes pending while offline; notify only after rejection.
-  const trackUserWrite = (write: Promise<unknown>, hid: string): void => {
-    void write.catch(() => {
-      if (currentHouseholdIdRef.current === hid) {
-        setSaveFailure({ householdId: hid });
-      }
-    });
-  };
-
   const dismissSaveFailure = useCallback(() => setSaveFailure(null), []);
+
+  /** 保存を端末に覚えてから、古い順に送る */
+  const enqueueSave = (hid: string, ops: MenuOp[], recipeWrites: RecipeWrite[], categoryWrites: CategoryWrite[] = []): void => {
+    if (ops.length === 0 && recipeWrites.length === 0 && categoryWrites.length === 0) return;
+    const save: PendingSave = {
+      key: `${Date.now().toString(36)}-${(nextSaveIdRef.current++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      ops,
+      recipes: recipeWrites,
+      ...(categoryWrites.length > 0 ? { categories: categoryWrites } : {}),
+    };
+    saveQueueRef.current = [...saveQueueRef.current, save];
+    // 前回の分を読み込み終わるまでは書かない（読み込みの後で、前回の分とまとめて書く）
+    if (queueLoadedRef.current) writePendingSaves(hid, saveQueueRef.current);
+    void flushRef.current();
+  };
 
   // ─── 献立の操作（＋レシピ）を保存する ──────────────────────────────────────────
   // 画面はすぐに変え、サーバーには transaction で「その日の最新の一覧」に同じ操作を当てて書く
@@ -383,30 +385,18 @@ export function useFirestore(householdId: string | null) {
       .map((recipe) => toRecipeWrite(recipe, recipesRef.current.find((r) => r.id === recipe.id)))
       .filter((write): write is RecipeWrite => write !== null);
     if (recipesToSave.length > 0) {
-      setRecipesLocal((prev) => {
-        const next = [...prev];
-        recipesToSave.forEach((recipe) => {
-          const index = next.findIndex((item) => item.id === recipe.id);
-          if (index < 0) next.push(recipe); else next[index] = recipe;
-        });
-        return next;
+      const next = [...recipesRef.current];
+      recipesToSave.forEach((recipe) => {
+        const index = next.findIndex((item) => item.id === recipe.id);
+        if (index < 0) next.push(recipe); else next[index] = recipe;
       });
+      showRecipes(next);
     }
     setMenusLocal((prev) => applyMenuOps(prev, menuOps));
-    if (!hid || (menuOps.length === 0 && recipeWrites.length === 0)) return;
-
-    const save: PendingSave = {
-      key: `${Date.now().toString(36)}-${(nextSaveIdRef.current++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-      ops: menuOps,
-      recipes: recipeWrites,
-    };
-    saveQueueRef.current = [...saveQueueRef.current, save];
-    // 前回の分を読み込み終わるまでは書かない（読み込みの後で、前回の分とまとめて書く）
-    if (queueLoadedRef.current) writePendingSaves(hid, saveQueueRef.current);
-    void flushRef.current();
+    if (hid) enqueueSave(hid, menuOps, recipeWrites);
   }, [householdId]);
 
-  /** 送れていない献立の変更が端末に残っているか（ログアウトで消える前の確認用） */
+  /** 送れていない変更が端末に残っているか（ログアウトで消える前の確認用） */
   const hasUnsentSaves = useCallback(async (): Promise<boolean> => {
     if (!householdId) return false;
     if (saveQueueRef.current.length > 0) return true;
@@ -415,37 +405,23 @@ export function useFirestore(householdId: string | null) {
   }, [householdId]);
 
   // ─── setRecipes（React.Dispatch互換） ────────────────────────────────────────
-  const setRecipes = useCallback(
-    (updater: React.SetStateAction<Recipe[]>): void => {
-      setRecipesLocal((prev) => {
-        const requestedNext = typeof updater === "function" ? updater(prev) : updater;
-        const requestedIds = new Set(requestedNext.map((recipe) => recipe.id));
-        // setRecipesで外されたレシピは物理削除せず、一覧から外すだけにする。
-        // 物理削除は、献立で未使用と確認できたときだけ removeRecipe で行う。
-        const retainedRecipes = prev
-          .filter((recipe) => !requestedIds.has(recipe.id))
-          .map((recipe) => ({ ...recipe, showInList: false }));
-        const next = [...requestedNext, ...retainedRecipes];
-        if (householdId) {
-          // 追加・更新
-          // 新しいレシピは登録、変わったレシピは変わった項目だけを書く（他の端末や Muse の変更を戻さない）
-          next.forEach((recipe) => {
-            const old = prev.find((r) => r.id === recipe.id);
-            const { id, ...data } = recipe;
-            const ref = doc(db, `households/${householdId}/recipes`, id);
-            if (!old) {
-              trackUserWrite(setDoc(ref, stripUndefined(data)), householdId);
-              return;
-            }
-            const changes = recipeChanges(old, recipe);
-            if (hasChanges(changes)) trackUserWrite(updateDoc(ref, toFirestoreChanges(changes)), householdId);
-          });
-        }
-        return next;
-      });
-    },
-    [householdId]
-  );
+  const setRecipes = useCallback((updater: React.SetStateAction<Recipe[]>): void => {
+    const prev = recipesRef.current;
+    const requestedNext = typeof updater === "function" ? updater(prev) : updater;
+    const requestedIds = new Set(requestedNext.map((recipe) => recipe.id));
+    // setRecipesで外されたレシピは物理削除せず、一覧から外すだけにする。
+    // 物理削除は、献立で未使用と確認できたときだけ removeRecipe で行う。
+    const retainedRecipes = prev
+      .filter((recipe) => !requestedIds.has(recipe.id))
+      .map((recipe) => ({ ...recipe, showInList: false }));
+    const next = [...requestedNext, ...retainedRecipes];
+    showRecipes(next);
+    if (!householdId) return;
+    // 新しいレシピは登録、変わったレシピは変わった項目だけを書く（他の端末や Muse の変更を戻さない）
+    enqueueSave(householdId, [], next
+      .map((recipe) => toRecipeWrite(recipe, prev.find((r) => r.id === recipe.id)))
+      .filter((write): write is RecipeWrite => write !== null));
+  }, [householdId]);
 
   // ─── レシピ一覧からの削除 ────────────────────────────────────────────────────
   // 献立で使ったことがあるか（アプリが読み込んでいない過去の献立も含む）。
@@ -495,57 +471,24 @@ export function useFirestore(householdId: string | null) {
       setRecipes((prev) => prev.filter((recipe) => recipe.id !== recipeId));
       return;
     }
-    setRecipesLocal((prev) => prev.filter((recipe) => recipe.id !== recipeId));
-    if (householdId) {
-      trackUserWrite(deleteDoc(doc(db, `households/${householdId}/recipes`, recipeId)), householdId);
-    }
+    showRecipes(recipesRef.current.filter((recipe) => recipe.id !== recipeId));
+    if (householdId) enqueueSave(householdId, [], [{ id: recipeId, delete: true }]);
   }, [householdId, setRecipes]);
 
   // ─── setCategories（React.Dispatch互換） ─────────────────────────────────────
-  const setCategories = useCallback(
-    (updater: React.SetStateAction<RecipeCategory[]>): void => {
-      setCategoriesLocal((prev) => {
-        const next = typeof updater === "function" ? updater(prev) : updater;
-        if (householdId) {
-          const batch = writeBatch(db);
-          // 削除されたカテゴリ
-          const deletedIds: string[] = [];
-          prev.forEach((cat) => {
-            if (!next.find((c) => c.id === cat.id)) {
-              batch.delete(doc(db, `households/${householdId}/categories`, cat.id));
-              deletedIds.push(cat.id);
-            }
-          });
-          // 追加・更新されたカテゴリ
-          next.forEach((cat) => {
-            const old = prev.find((c) => c.id === cat.id);
-            if (!old || old.name !== cat.name) {
-              batch.set(doc(db, `households/${householdId}/categories`, cat.id), { name: cat.name });
-            }
-          });
-          trackUserWrite(batch.commit(), householdId);
-
-          // 削除されたカテゴリを参照しているレシピの categoryIds からも除去（孤立参照を防ぐ）
-          if (deletedIds.length > 0) {
-            setRecipesLocal((prevRecipes) => {
-              const updated = prevRecipes.map((r) => {
-                if (!r.categoryIds || r.categoryIds.length === 0) return r;
-                const filtered = r.categoryIds.filter((cid) => !deletedIds.includes(cid));
-                if (filtered.length === r.categoryIds.length) return r;
-                const updatedRecipe = { ...r, categoryIds: filtered };
-                // Firestoreにも反映（categoryIds だけを書く）
-                trackUserWrite(updateDoc(doc(db, `households/${householdId}/recipes`, r.id), { categoryIds: filtered }), householdId);
-                return updatedRecipe;
-              });
-              return updated;
-            });
-          }
-        }
-        return next;
-      });
-    },
-    [householdId]
-  );
+  const setCategories = useCallback((updater: React.SetStateAction<RecipeCategory[]>): void => {
+    const prev = categoriesRef.current;
+    const next = typeof updater === "function" ? updater(prev) : updater;
+    showCategories(next);
+    const writes = toCategoryWrites(prev, next);
+    // 削除されたカテゴリは、参照しているレシピの categoryIds からも外す（孤立参照を防ぐ）
+    const deletedIds = writes.filter((write) => write.delete).map((write) => write.id);
+    const recipeWrites: RecipeWrite[] = recipesRef.current
+      .filter((recipe) => recipe.categoryIds?.some((id) => deletedIds.includes(id)))
+      .map((recipe) => ({ id: recipe.id, dropCategoryIds: deletedIds }));
+    showRecipes(applyPendingRecipes(recipesRef.current, [{ key: "", ops: [], recipes: recipeWrites }]));
+    if (householdId) enqueueSave(householdId, [], recipeWrites, writes);
+  }, [householdId]);
 
   return {
     menus,
@@ -557,7 +500,7 @@ export function useFirestore(householdId: string | null) {
       ? "保存できませんでした。変更が反映されていない可能性があります。"
       : null,
     dismissSaveFailure,
-    /** 圏外のため、献立の変更がまだサーバーに届いていない（電波が戻ると自動で送る） */
+    /** 圏外のため、変更がまだサーバーに届いていない（電波が戻ると自動で送る） */
     waitingForNetwork,
     hasUnsentSaves,
     updateMenus,

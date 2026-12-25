@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View, Text, TouchableOpacity, SafeAreaView, ActivityIndicator, Alert, Platform, StatusBar as NativeStatusBar } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
 import { StatusBar } from "expo-status-bar";
@@ -9,6 +9,9 @@ import { useHousehold } from "./src/hooks/useHousehold";
 import { useFirestore } from "./src/hooks/useFirestore";
 import { ItemRef, findItemIndex } from "./src/utils/menuOps";
 import { BACK_TAB, useBack } from "./src/hooks/useBack";
+import { confirmDiscard } from "./src/hooks/useDiscardGuard";
+import { mergeRecipeEdit } from "./src/utils/recipeEdit";
+import { confirmOverwrite } from "./src/utils/confirmOverwrite";
 import { useNurseryMenus } from "./src/hooks/useNurseryMenus";
 import { useMealProposals, countUnadoptedDishes } from "./src/hooks/useMealProposals";
 import { MealProposalBanner, MealProposalScreen } from "./src/components/MealProposal";
@@ -67,18 +70,23 @@ export default function App() {
 
   const handleLogout = async (): Promise<void> => {
     if (!(await hasUnsentSaves())) { await performLogout(); return; }
-    Alert.alert("ログアウトしますか？", "送れていない献立の変更があります。ログアウトすると消えます。", [
+    Alert.alert("ログアウトしますか？", "送れていない変更があります。ログアウトすると消えます。", [
       { text: "やめる", style: "cancel" },
       { text: "ログアウトする", style: "destructive", onPress: () => { void performLogout(); } },
     ]);
   };
 
+  // レシピタブのフォームに入力があるか（タブを切り替える前の確認用）
+  const recipeFormDirtyRef = useRef(false);
+  // 確認の画面を出している間に届いた変更も踏まえて保存するため、最新の内容を指す
+  const latestRef = useRef({ menus, recipes });
+  latestRef.current = { menus, recipes };
   const [tab, setTab] = useState<"meals" | "recipes" | "coop" | "settings" | "nursery">("meals");
 
   // 外部連携の拒否の通知：起動時の設定と、通知を押したら設定タブ（外部連携）を開く
   useEffect(() => {
     configureNotificationHandler();
-    return listenApiTokenAlertTap(() => setTab("settings"));
+    return listenApiTokenAlertTap(() => confirmDiscard(recipeFormDirtyRef, () => { setTab("settings"); setEditingRecipe(null); }));
   }, []);
   // 通知を許可済みの端末は、ログインのたびに登録し直す（宛先が変わることがあるため）
   useEffect(() => {
@@ -196,8 +204,17 @@ export default function App() {
   };
 
   const handleModalSaveRecipe = (savedRecipe: RecipeFormData): void => {
+    const base = savedRecipe.id ? modalState?.recipe : undefined;
+    const latest = base && latestRef.current.recipes.find(r => r.id === base.id);
+    confirmOverwrite(base && latest ? mergeRecipeEdit(base, savedRecipe, latest).conflicts : [], () => saveModalRecipe(savedRecipe, base));
+  };
+
+  const saveModalRecipe = (savedRecipe: RecipeFormData, base: Recipe | undefined): void => {
+    const { menus, recipes } = latestRef.current;
     const id = savedRecipe.id ?? genId();
-    const full: Recipe = { ...savedRecipe, id };
+    // 自分が変えた項目だけを、いまの最新のレシピに当てる
+    const latest = recipes.find(r => r.id === id);
+    const full: Recipe = base && latest ? mergeRecipeEdit(base, savedRecipe, latest).merged : { ...savedRecipe, id };
     let menuRef = modalState?.menuRef;
     if (menuRef) {
       const { dateKey, target } = menuRef;
@@ -213,10 +230,8 @@ export default function App() {
         updateMenus([], [full]);
         Alert.alert("レシピだけ保存しました", "この料理は献立から外されていました。献立には戻していません。");
       }
-    } else if (!savedRecipe.id) {
-      setRecipes(p => [...p, full]);
     } else {
-      setRecipes(p => p.map(r => r.id === id ? full : r));
+      updateMenus([], [full]);
     }
     setModalState({ mode: "view", recipe: full, menuRef });
   };
@@ -224,7 +239,7 @@ export default function App() {
   const handlePromoteRecipe = (): void => {
     if (!modalState?.recipe) return;
     const updated: Recipe = { ...modalState.recipe, showInList: true };
-    setRecipes(p => p.map(r => r.id === updated.id ? updated : r));
+    setRecipes(p => p.map(r => r.id === updated.id ? { ...r, showInList: true } : r));
     setModalState({ ...modalState, recipe: updated });
   };
 
@@ -285,7 +300,7 @@ export default function App() {
 
       {waitingForNetwork && !saveError && (
         <View accessibilityRole="alert" style={{ paddingVertical: 8, paddingHorizontal: 14, backgroundColor: "#fff6e0" }}>
-          <Text style={{ color: "#8a6a1f", fontSize: 12 }}>電波が届かないため、献立の変更はまだ保存されていません。電波が戻ると自動で保存します。</Text>
+          <Text style={{ color: "#8a6a1f", fontSize: 12 }}>電波が届かないため、変更はまだ保存されていません。電波が戻ると自動で保存します。</Text>
         </View>
       )}
 
@@ -302,7 +317,7 @@ export default function App() {
         ].map(t => (
           <TouchableOpacity key={t.key} style={[s.tabBtn, tab === t.key && s.tabActive]}
             activeOpacity={0.7}
-            onPress={() => { setTab(t.key as "meals" | "recipes" | "coop" | "settings" | "nursery"); clearModals(); }}>
+            onPress={() => confirmDiscard(recipeFormDirtyRef, () => { setTab(t.key as "meals" | "recipes" | "coop" | "settings" | "nursery"); clearModals(); })}>
             <Text style={[s.tabIcon, tab === t.key && s.tabIconActive]}>{t.icon}</Text>
             <Text style={[s.tabText, tab === t.key && s.tabTextActive]}>{t.label}</Text>
           </TouchableOpacity>
@@ -341,7 +356,7 @@ export default function App() {
       {tab === "recipes" && (
         <RecipesTab recipes={recipes} setRecipes={setRecipes} checkRecipeUsed={checkRecipeUsed} removeRecipe={removeRecipe}
           onViewRecipe={setViewRecipe} editingRecipe={editingRecipe}
-          setEditingRecipe={setEditingRecipe} onAddToMeal={setAddToMealRecipe}
+          setEditingRecipe={setEditingRecipe} dirtyRef={recipeFormDirtyRef} onAddToMeal={setAddToMealRecipe}
           categories={categories} setCategories={setCategories} />
       )}
       {/* CoopTabはタブ切替時もマウント維持（提案結果のsavedFlags等を保持） */}
@@ -369,7 +384,7 @@ export default function App() {
       {modalState && (
         <RecipeModal state={modalState} onClose={() => setModalState(null)}
           onSave={handleModalSaveRecipe} onSaveForMeal={handleSaveForMeal}
-          onEdit={() => setModalState({ ...modalState, mode: "edit" })}
+          onEdit={() => setModalState({ ...modalState, mode: "edit", recipe: recipes.find(r => r.id === modalState.recipe?.id) ?? modalState.recipe })}
           onCreateRecipe={() => setModalState({ ...modalState, mode: "create" })}
           onPromote={handlePromoteRecipe}
           onDeleteMenu={handleModalDeleteMenu}

@@ -53,7 +53,7 @@ const item: MenuItem = hasRecipe
 
 **2. 省略可能フィールド（`url?`, `categoryIds?` 等）を含むオブジェクトは `stripUndefined` を通してから書き込む**
 
-`src/hooks/useFirestore.tsx` に `stripUndefined` ヘルパーを定義済み。Firestoreへの `setDoc` / `updateDoc` 呼び出し前に必ず使用する。
+`src/utils/pendingSaves.ts` に `stripUndefined` ヘルパーを定義済み（レシピは `toRecipeWrite` の中で通している）。Firestoreへの `setDoc` / `updateDoc` 呼び出し前に必ず使用する。
 
 ```ts
 // ✅ OK
@@ -65,7 +65,8 @@ setDoc(ref, stripUndefined(data));
 **4. 献立・レシピを丸ごと上書きしない（外部連携の Muse など、アプリ以外も同じデータを書く）**
 
 - 献立は `useFirestore` の `updateMenus(操作, レシピ?)` で保存する。操作（`src/utils/menuOps.ts` の `MenuOp`: add / remove / replace / move / swapDays）を、transaction の中でサーバーの最新の一覧に当てて書く。1日分の配列を作って `setDoc` で置き換える書き方はしない。圏外のときも上書きに切り替えない：保存は端末に覚えて（`src/utils/pendingSaves.ts`・`localCache.ts` の `writePendingSaves`。アプリを閉じても残る）古い順に送り、電波が戻ったら同じ操作をサーバーの最新の一覧に当てて送り直す。送り直しで二重にしないため、保存ごとに印（`households/{世帯}/appliedSaves/{key}`、`src/utils/menuSave.ts`）を同じ transaction で書き、印があれば何もしない（IDの無い同じ名前の料理を、送り直しで別の1品まで外さない）。印は端末の未保存の一覧から外したのを書き終えてから消す。あわせて、操作もなるべく2回当てて変わらない形にする（足す料理には必ず `id` を付ける、入れ替えは `expandSwapDays` で料理ごとの移動にする）。
-- レシピの変更は、変わった項目だけを書く（`src/utils/recipeDiff.ts` の `recipeChanges` → `updateDoc`。消した項目は `deleteField()`）。新規だけ `setDoc`。
+- レシピ・カテゴリの変更（`setRecipes` / `setCategories` / `removeRecipe`）も、献立と同じ未保存の一覧に入れて送る（圏外でも、アプリを閉じても消えない）。直接 `setDoc` / `updateDoc` しない。レシピは変わった項目だけを書く（`src/utils/pendingSaves.ts` の `toRecipeWrite`。消した項目は `deleteField()`）。
+- 編集フォームの保存は、開いたときの内容と比べて自分が変えた項目だけを最新のレシピに当てる（`src/utils/recipeEdit.ts` の `mergeRecipeEdit`）。相手も同じ項目を変えていたら `confirmOverwrite` で確認する。`RecipeFormFull`・`RecipeFormInline` の両方に適用済み。
 
 ---
 
