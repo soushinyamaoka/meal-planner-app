@@ -4,6 +4,7 @@ import { getDateKey, getDayLabel, formatDate, genFutureDates, getEmoji, genId } 
 import { Recipe, MenuItem, Menus } from "../types";
 import { s } from "../styles/appStyles";
 import { refOf, UpdateMenus } from "../utils/menuOps";
+import { useBack } from "../hooks/useBack";
 import { PastMenus } from "../components/PastMenus";
 
 // ═══════════════════════════════════════════
@@ -63,6 +64,13 @@ export function MealsTab({ menus, updateMenus, recipes, onChipTap, onManualAdd, 
     setAddingDate(null); setAddMode(null);
   };
   const handleCancel = (): void => { setAddingDate(null); setAddMode(null); };
+
+  // Android の「戻る」: 過去の献立を閉じる / 入れ替え・追加をやめる
+  useBack(showPast || swapSourceDate !== null || addingDate !== null, () => {
+    if (showPast) setShowPast(false);
+    else if (swapSourceDate !== null) setSwapSourceDate(null);
+    else handleCancel();
+  });
 
   // 日にち長押し → swap選択 / swap実行
   const handleDateLongPress = (key: string): void => {
@@ -328,7 +336,7 @@ type MoveDatePickerModalProps = {
 function MoveDatePickerModal({ item, sourceKey, futureDateKeys, menus, onSelect, onClose }: MoveDatePickerModalProps) {
   const todayKey = getDateKey(new Date());
   return (
-    <Modal visible={true} animationType="slide" transparent>
+    <Modal visible={true} animationType="slide" transparent onRequestClose={onClose}>
       <TouchableOpacity style={s.modalOverlay} activeOpacity={1} onPress={onClose}><View /></TouchableOpacity>
       <View style={[s.modalContent, { position: "absolute", bottom: 0, left: 0, right: 0 }]}>
         <View style={s.modalHeader}>

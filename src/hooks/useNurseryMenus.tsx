@@ -1,7 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { collection, documentId, onSnapshot, query, where } from "firebase/firestore";
 import { db } from "../config/firebaseConfig";
 import { NurseryMenus } from "../types";
+import { useTodayKey } from "./useTodayKey";
 import { readLocalCache, writeLocalCacheDebounced } from "../utils/localCache";
 
 function toStringArray(value: unknown): string[] {
@@ -40,16 +41,24 @@ export function useNurseryMenus(householdId: string | null) {
   const [nurseryMenus, setNurseryMenus] = useState<NurseryMenus>({});
   const [loadingNurseryMenus, setLoadingNurseryMenus] = useState(true);
   const [nurseryMenuError, setNurseryMenuError] = useState<string | null>(null);
+  // 読み込む期間は月単位。月が変わったら取り直す
+  const month = useTodayKey().slice(0, 7);
+  const shownHouseholdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    // 月が変わっただけなら、新しい期間が届くまで今の表示を残す
+    const sameHousehold = shownHouseholdRef.current === householdId;
+    shownHouseholdRef.current = householdId;
     if (!householdId) {
       setNurseryMenus({});
       setLoadingNurseryMenus(false);
       setNurseryMenuError(null);
       return;
     }
-    setLoadingNurseryMenus(true);
-    setNurseryMenus({});
+    if (!sameHousehold) {
+      setLoadingNurseryMenus(true);
+      setNurseryMenus({});
+    }
     setNurseryMenuError(null);
     let active = true;
     let snapshotReceived = false;
@@ -62,7 +71,7 @@ export function useNurseryMenus(householdId: string | null) {
       setLoadingNurseryMenus(false);
     });
 
-    const today = new Date();
+    const today = new Date(`${month}-01T00:00:00`);
     const startKey = toDateKey(new Date(today.getFullYear(), today.getMonth() - 1, 1));
     const endKey = toDateKey(new Date(today.getFullYear(), today.getMonth() + 2, 0));
     const nurseryMenusQuery = query(
@@ -105,7 +114,7 @@ export function useNurseryMenus(householdId: string | null) {
       active = false;
       unsub();
     };
-  }, [householdId]);
+  }, [householdId, month]);
 
   return { nurseryMenus, loadingNurseryMenus, nurseryMenuError };
 }

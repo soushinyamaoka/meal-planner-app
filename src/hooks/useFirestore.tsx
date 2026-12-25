@@ -26,6 +26,7 @@ import { MenuOp, applyMenuOps, expandSwapDays } from "../utils/menuOps";
 import { REMOVED, RecipeChanges, hasChanges, recipeChanges } from "../utils/recipeDiff";
 import { PendingSave, RecipeWrite, applyPendingRecipes, isPendingSave, toRecipeWrite } from "../utils/pendingSaves";
 import { appliedSaveRef, runSave } from "../utils/menuSave";
+import { useTodayKey } from "./useTodayKey";
 import { isNetworkError, withTimeout } from "../utils/network";
 
 /** Firestoreに書き込む前に undefined のフィールドを除去する */
@@ -90,6 +91,8 @@ export function useFirestore(householdId: string | null) {
   // 電波が戻ったら同じ操作をサーバーの最新の献立に当てて送る。1日分をまるごと上書きはしない
   // （圏外の間に Muse や別の端末が足した料理を消さない）。
   const lastServerMenusRef = useRef<Menus | null>(null);
+  const menusReceivedRef = useRef(false);
+  const todayKey = useTodayKey();
   const saveQueueRef = useRef<PendingSave[]>([]);
   const queueHouseholdRef = useRef<string | null>(null);
   const queueLoadedRef = useRef(false);
@@ -202,8 +205,8 @@ export function useFirestore(householdId: string | null) {
     setCategoriesLocal([]);
     const base = `households/${householdId}`;
     let active = true;
+    menusReceivedRef.current = false;
     const snapshotReceived = {
-      menus: false,
       recipes: false,
       categories: false,
     };
@@ -223,7 +226,7 @@ export function useFirestore(householdId: string | null) {
       queueLoadedRef.current = true;
       if (saveQueueRef.current.length > 0) writePendingSaves(householdId, saveQueueRef.current);
 
-      if (!snapshotReceived.menus && cachedMenus !== null) {
+      if (!menusReceivedRef.current && cachedMenus !== null) {
         setMenusLocal(applyMenuOps(cachedMenus, pendingMenuOps()));
       } else {
         refreshMenus(householdId);
@@ -246,43 +249,6 @@ export function useFirestore(householdId: string | null) {
       setLoadError(`データの取得に失敗しました（${label}）`);
       setLoadingData(false);
     };
-
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const startDate = new Date(today);
-    startDate.setDate(startDate.getDate() - ARCHIVE_DAYS);
-    const endDate = new Date(today);
-    endDate.setDate(endDate.getDate() + DAYS_AFTER);
-    const menusQuery = query(
-      collection(db, `${base}/menus`),
-      where(documentId(), ">=", getDateKey(startDate)),
-      where(documentId(), "<=", getDateKey(endDate))
-    );
-
-    const unsubMenus = onSnapshot(
-      menusQuery,
-      { includeMetadataChanges: true },
-      (snap) => {
-        if (!active) return;
-        // 圏外で起動したときは空（や一部だけ）の結果が届く。サーバーから届くまでは端末に覚えた内容を使う
-        if (snap.metadata.fromCache && !snapshotReceived.menus) return;
-        snapshotReceived.menus = true;
-        const serverData: Menus = {};
-        snap.docs.forEach((d) => { serverData[d.id] = (d.data().items ?? []) as MenuItem[]; });
-        lastServerMenusRef.current = serverData;
-        const data = applyMenuOps(serverData, pendingMenuOps());
-        setMenusLocal((prev) =>
-          JSON.stringify(prev) === JSON.stringify(data) ? prev : data
-        );
-        writeLocalCacheDebounced(householdId, "menus", serverData);
-        setLoadingData(false);
-        // サーバーから届いた（電波が戻った）ら、送れていない保存を待たずに送る
-        if (!snap.metadata.fromCache && saveQueueRef.current.length > 0 && retryTimerRef.current !== null) {
-          retryDelayRef.current = RETRY_MIN_MS;
-          void flushRef.current();
-        }
-      },
-      handleSnapshotError("menus")
-    );
 
     const unsubRecipes = onSnapshot(
       collection(db, `${base}/recipes`),
@@ -328,9 +294,58 @@ export function useFirestore(householdId: string | null) {
 
     return () => {
       active = false;
-      unsubMenus(); unsubRecipes(); unsubCategories();
+      unsubRecipes(); unsubCategories();
     };
   }, [householdId]);
+
+  // 献立は、今日を基準にした期間（過去7日〜14日先）だけを同期する。日付が変わったら期間を取り直す
+  // （新しい期間がサーバーから届くまでは、今の表示を残す）
+  useEffect(() => {
+    if (!householdId) return;
+    let received = false;
+    const startDate = new Date(`${todayKey}T00:00:00`);
+    startDate.setDate(startDate.getDate() - ARCHIVE_DAYS);
+    const endDate = new Date(`${todayKey}T00:00:00`);
+    endDate.setDate(endDate.getDate() + DAYS_AFTER);
+    const menusQuery = query(
+      collection(db, `households/${householdId}/menus`),
+      where(documentId(), ">=", getDateKey(startDate)),
+      where(documentId(), "<=", getDateKey(endDate))
+    );
+    let active = true;
+    const unsubMenus = onSnapshot(
+      menusQuery,
+      { includeMetadataChanges: true },
+      (snap) => {
+        if (!active) return;
+        // 圏外で起動したときは空（や一部だけ）の結果が届く。サーバーから届くまでは端末に覚えた内容を使う
+        if (snap.metadata.fromCache && !received) return;
+        received = true;
+        menusReceivedRef.current = true;
+        const serverData: Menus = {};
+        snap.docs.forEach((d) => { serverData[d.id] = (d.data().items ?? []) as MenuItem[]; });
+        lastServerMenusRef.current = serverData;
+        const data = applyMenuOps(serverData, pendingMenuOps());
+        setMenusLocal((prev) =>
+          JSON.stringify(prev) === JSON.stringify(data) ? prev : data
+        );
+        writeLocalCacheDebounced(householdId, "menus", serverData);
+        setLoadingData(false);
+        // サーバーから届いた（電波が戻った）ら、送れていない保存を待たずに送る
+        if (!snap.metadata.fromCache && saveQueueRef.current.length > 0 && retryTimerRef.current !== null) {
+          retryDelayRef.current = RETRY_MIN_MS;
+          void flushRef.current();
+        }
+      },
+      (err) => {
+        if (!active) return;
+        console.error("[useFirestore] menus snapshot error:", err);
+        setLoadError("データの取得に失敗しました（menus）");
+        setLoadingData(false);
+      }
+    );
+    return () => { active = false; unsubMenus(); };
+  }, [householdId, todayKey]);
 
   // 献立に使ったレシピは将来の分析に使うため、献立専用レシピも自動では削除しない（2026-10-10方針変更）。
 

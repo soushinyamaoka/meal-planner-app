@@ -5,6 +5,7 @@ import { describeCoopFetchFailure, formatCoopOrderAmount, formatCoopOrderDate, g
 import { fetchCoopIngredients, triggerCoopFetch, suggestCoopRecipes, createCoopMealPlan, classifyCoopProduct } from "../api";
 import { COOP_CATEGORIES } from "../data/sampleData";
 import { Recipe, Menus, MenuItem, CoopData, CoopCategoryKey, SuggestResult, SuggestRecipe, PlanResult, PlanDayItem } from "../types";
+import { useBack } from "../hooks/useBack";
 import { s } from "../styles/appStyles";
 import { CoopOrderHistory } from "../components/CoopOrderHistory";
 import { AiMealPrompt } from "../components/AiMealPrompt";
@@ -19,9 +20,11 @@ type CoopTabProps = {
   setRecipes: React.Dispatch<React.SetStateAction<Recipe[]>>;
   menus: Menus;
   updateMenus: UpdateMenus;
+  /** COOPタブを表示中か（隠れている間もマウントしたままのため） */
+  active: boolean;
 };
 
-export function CoopTab({ recipes, setRecipes, menus, updateMenus }: CoopTabProps) {
+export function CoopTab({ recipes, setRecipes, menus, updateMenus, active }: CoopTabProps) {
   const [coopData, setCoopData] = useState<CoopData | null>(null);
   const [fetching, setFetching] = useState<boolean>(false); // データ取得中フラグ
   const [error, setError] = useState<string | null>(null);
@@ -39,6 +42,12 @@ export function CoopTab({ recipes, setRecipes, menus, updateMenus }: CoopTabProp
   const [editingCategory, setEditingCategory] = useState("");
   const [classifying, setClassifying] = useState(false);
   const planAddInProgress = useRef(false);
+  // Android の「戻る」: 一覧へ戻る（提案の作成中は一覧へ戻さない。作成はそのまま続く）
+  useBack(active && view !== "list" && view !== "loading", () => {
+    if (planAdding) return;
+    if (view === "planResult" && planConflictDates) { setPlanConflictDates(null); return; }
+    setView("list");
+  });
   const menusRef = useRef(menus);
   menusRef.current = menus;
   const savedFlagsRef = useRef(savedFlags);

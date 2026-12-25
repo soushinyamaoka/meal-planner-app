@@ -1,8 +1,9 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { collection, doc, FieldPath, onSnapshot, query, updateDoc, where } from "firebase/firestore";
 import { db } from "../config/firebaseConfig";
 import { MealProposal, MealProposalAdoption, MealProposalDish, MealProposalStatus } from "../types";
 import { getDateKey } from "../utils/helpers";
+import { useTodayKey } from "./useTodayKey";
 
 // 期間が終わってからも、この日数のあいだは提案を読み込む（あとから採用できるように）
 const KEEP_DAYS_AFTER_END = 14;
@@ -65,11 +66,17 @@ export function useMealProposals(householdId: string | null) {
   const [proposals, setProposals] = useState<MealProposal[]>([]);
   const [proposalError, setProposalError] = useState<string | null>(null);
 
+  const todayKey = useTodayKey();
+  const shownHouseholdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    setProposals([]);
+    // 日付が変わっただけなら、新しい期間が届くまで今の表示を残す
+    if (shownHouseholdRef.current !== householdId) setProposals([]);
+    shownHouseholdRef.current = householdId;
     setProposalError(null);
     if (!householdId) return;
-    const since = new Date();
+    let received = false;
+    const since = new Date(`${todayKey}T00:00:00`);
     since.setDate(since.getDate() - KEEP_DAYS_AFTER_END);
     const proposalsQuery = query(
       collection(db, `households/${householdId}/mealProposals`),
@@ -77,7 +84,10 @@ export function useMealProposals(householdId: string | null) {
     );
     return onSnapshot(
       proposalsQuery,
+      { includeMetadataChanges: true },
       (snap) => {
+        if (snap.metadata.fromCache && !received) return; // 圏外の空の結果は使わない
+        received = true;
         const list = snap.docs
           .map((d) => toProposal(d.id, d.data()))
           .filter((p): p is MealProposal => p !== null)
@@ -90,7 +100,7 @@ export function useMealProposals(householdId: string | null) {
         setProposalError("AIの献立提案を読み込めませんでした");
       }
     );
-  }, [householdId]);
+  }, [householdId, todayKey]);
 
   const update = useCallback((proposalId: string, ...fieldsAndValues: [FieldPath | string, unknown, ...unknown[]]): void => {
     if (!householdId) return;

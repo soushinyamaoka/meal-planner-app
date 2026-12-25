@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { DirtyRef, useDiscardGuard, useReportDirty } from "../hooks/useDiscardGuard";
 import { View, Text, ScrollView, TouchableOpacity, TextInput, Modal } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
 import { getDateKey, getDayLabel, formatDate, genFutureDates, getEmoji } from "../utils/helpers";
@@ -24,21 +25,23 @@ type RecipeModalProps = {
 
 export function RecipeModal({ state, onClose, onSave, onSaveForMeal, onEdit, onCreateRecipe, onPromote, onDeleteMenu, onWebSearch }: RecipeModalProps) {
   const { mode, recipe, prefillName, dateKey } = state;
+  // 入力フォームを開いているときは、入力があれば確認してから閉じる
+  const { dirtyRef, guardedClose } = useDiscardGuard(onClose);
   return (
-    <Modal visible={true} animationType="slide" transparent>
+    <Modal visible={true} animationType="slide" transparent onRequestClose={guardedClose}>
       <View style={s.modalOverlay}>
-        <TouchableOpacity style={{ flex: 1 }} activeOpacity={1} onPress={onClose} />
+        <TouchableOpacity style={{ flex: 1 }} activeOpacity={1} onPress={guardedClose} />
         <View style={s.modalContent}>
           <KeyboardAwareScrollView enableOnAndroid extraScrollHeight={16}>
             {mode === "search" && <WebSearchRecipe onCancel={onClose} />}
             {mode === "create-for-meal" && (
               <RecipeFormInline recipe={null} prefillName={prefillName || ""}
                 showSaveAsRecipe
-                onSave={(r, saveAsRecipe) => onSaveForMeal(r, dateKey ?? "", saveAsRecipe)} onCancel={onClose} />
+                onSave={(r, saveAsRecipe) => onSaveForMeal(r, dateKey ?? "", saveAsRecipe)} onCancel={guardedClose} dirtyRef={dirtyRef} />
             )}
             {(mode === "edit" || mode === "create") && (
               <RecipeFormInline recipe={mode === "edit" ? (recipe ?? null) : null}
-                prefillName={mode === "create" ? (prefillName || "") : ""} onSave={(r) => onSave(r)} onCancel={onClose} />
+                prefillName={mode === "create" ? (prefillName || "") : ""} onSave={(r) => onSave(r)} onCancel={guardedClose} dirtyRef={dirtyRef} />
             )}
             {mode === "unlinked" && (
               <View>
@@ -87,15 +90,17 @@ type RecipeFormInlineProps = {
   showSaveAsRecipe?: boolean;
   onSave: (recipe: RecipeFormData, saveAsRecipe: boolean) => void;
   onCancel: () => void;
+  dirtyRef: DirtyRef;
 };
 
-function RecipeFormInline({ recipe, prefillName, showSaveAsRecipe = false, onSave, onCancel }: RecipeFormInlineProps) {
+function RecipeFormInline({ recipe, prefillName, showSaveAsRecipe = false, onSave, onCancel, dirtyRef }: RecipeFormInlineProps) {
   const [name, setName] = useState(recipe?.name || prefillName || "");
   const [url, setUrl] = useState(recipe?.url || "");
   const [ingredients, setIngredients] = useState(recipe?.ingredients?.join("\n") || "");
   const [steps, setSteps] = useState(recipe?.steps?.join("\n") || "");
   const [memo, setMemo] = useState(recipe?.memo || "");
   const [saveAsRecipe, setSaveAsRecipe] = useState(false);
+  useReportDirty(dirtyRef, [name, url, ingredients, steps, memo]);
   const [fetchingTitle, setFetchingTitle] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [extractMsg, setExtractMsg] = useState<string | null>(null);
@@ -196,7 +201,7 @@ type RecipeViewModalProps = {
 
 export function RecipeViewModal({ recipe, onClose, onAddToMeal }: RecipeViewModalProps) {
   return (
-    <Modal visible={true} animationType="slide" transparent>
+    <Modal visible={true} animationType="slide" transparent onRequestClose={onClose}>
       <TouchableOpacity style={s.modalOverlay} activeOpacity={1} onPress={onClose}>
         <View />
       </TouchableOpacity>
@@ -227,7 +232,7 @@ export function DatePickerModal({ recipe, menus, onSelect, onClose }: DatePicker
   const dates = genFutureDates();
   const todayKey = getDateKey(new Date());
   return (
-    <Modal visible={true} animationType="slide" transparent>
+    <Modal visible={true} animationType="slide" transparent onRequestClose={onClose}>
       <TouchableOpacity style={s.modalOverlay} activeOpacity={1} onPress={onClose}><View /></TouchableOpacity>
       <View style={[s.modalContent, { position: "absolute", bottom: 0, left: 0, right: 0 }]}>
         <View style={s.modalHeader}>

@@ -7,7 +7,8 @@ import { Recipe, RecipeFormData, MenuItem, ModalState } from "./src/types";
 import { useAuth } from "./src/hooks/useAuth";
 import { useHousehold } from "./src/hooks/useHousehold";
 import { useFirestore } from "./src/hooks/useFirestore";
-import { refOf } from "./src/utils/menuOps";
+import { ItemRef, findItemIndex } from "./src/utils/menuOps";
+import { BACK_TAB, useBack } from "./src/hooks/useBack";
 import { useNurseryMenus } from "./src/hooks/useNurseryMenus";
 import { useMealProposals, countUnadoptedDishes } from "./src/hooks/useMealProposals";
 import { MealProposalBanner, MealProposalScreen } from "./src/components/MealProposal";
@@ -87,6 +88,11 @@ export default function App() {
   const [editingRecipe, setEditingRecipe] = useState<Recipe | "new" | "websearch" | null>(null);
   const [viewRecipe, setViewRecipe] = useState<Recipe | null>(null);
   const [addToMealRecipe, setAddToMealRecipe] = useState<Recipe | null>(null);
+  const clearModals = (): void => { setModalState(null); setEditingRecipe(null); setViewRecipe(null); setAddToMealRecipe(null); setOpenProposalId(null); };
+
+  // Android の「戻る」: 献立以外のタブからは献立タブへ、AIの献立提案からは献立へ戻る（献立タブではアプリから抜ける）
+  useBack(!!household && tab !== "meals", () => { setTab("meals"); clearModals(); }, BACK_TAB);
+  useBack(!!household && tab === "meals" && openProposalId !== null, () => setOpenProposalId(null));
 
   // ─── 初期化エラー ─────────────────────────────────────────────────────────────
   const fatalError = householdError || dataError;
@@ -177,36 +183,42 @@ export default function App() {
   };
 
   const handleChipTap = (dateKey: string, index: number, item: MenuItem): void => {
+    // 開いている間に並びが変わっても、押した料理を指し続ける
+    const target: ItemRef = item.id ? { id: item.id, index, name: item.name } : { index, name: item.name };
     if (item.recipeId) {
       const recipe = recipes.find(r => r.id === item.recipeId);
-      if (recipe) { setModalState({ mode: "view", recipe, menuRef: { dateKey, index } }); return; }
+      if (recipe) { setModalState({ mode: "view", recipe, menuRef: { dateKey, target } }); return; }
     }
     // recipeIdがない場合はメニュー名でレシピを検索（献立専用レシピは除外）
     const recipeByName = recipes.find(r => r.name === item.name && r.showInList !== false);
-    if (recipeByName) { setModalState({ mode: "view", recipe: recipeByName, menuRef: { dateKey, index } }); return; }
-    setModalState({ mode: "unlinked", prefillName: item.name, menuRef: { dateKey, index } });
+    if (recipeByName) { setModalState({ mode: "view", recipe: recipeByName, menuRef: { dateKey, target } }); return; }
+    setModalState({ mode: "unlinked", prefillName: item.name, menuRef: { dateKey, target } });
   };
 
   const handleModalSaveRecipe = (savedRecipe: RecipeFormData): void => {
     const id = savedRecipe.id ?? genId();
     const full: Recipe = { ...savedRecipe, id };
-    if (modalState?.menuRef) {
-      const { dateKey, index } = modalState.menuRef;
+    let menuRef = modalState?.menuRef;
+    if (menuRef) {
+      const { dateKey, target } = menuRef;
       // 料理を、保存したレシピにつなぎ直す（レシピの保存と1回で）
       const items = menus[dateKey] ?? [];
-      const current = items[index];
-      updateMenus(
-        current
-          ? [{ type: "replace", dateKey, target: refOf(items, index), item: { ...current, id: current.id ?? genId(), name: full.name, recipeId: id } }]
-          : [],
-        [full],
-      );
+      const index = findItemIndex(items, target);
+      if (index >= 0) {
+        const item: MenuItem = { ...items[index], id: items[index].id ?? genId(), name: full.name, recipeId: id };
+        updateMenus([{ type: "replace", dateKey, target, item }], [full]);
+        menuRef = { dateKey, target: { id: item.id, index, name: item.name } };
+      } else {
+        // 開いている間に、他の人や Muse が献立から外していた
+        updateMenus([], [full]);
+        Alert.alert("レシピだけ保存しました", "この料理は献立から外されていました。献立には戻していません。");
+      }
     } else if (!savedRecipe.id) {
       setRecipes(p => [...p, full]);
     } else {
       setRecipes(p => p.map(r => r.id === id ? full : r));
     }
-    setModalState({ mode: "view", recipe: full, menuRef: modalState?.menuRef });
+    setModalState({ mode: "view", recipe: full, menuRef });
   };
 
   const handlePromoteRecipe = (): void => {
@@ -218,9 +230,9 @@ export default function App() {
 
   const handleModalDeleteMenu = (): void => {
     if (!modalState?.menuRef) return;
-    const { dateKey, index } = modalState.menuRef;
-    const items = menus[dateKey] ?? [];
-    if (items[index]) updateMenus([{ type: "remove", dateKey, target: refOf(items, index) }]);
+    const { dateKey, target } = modalState.menuRef;
+    // すでに外されていれば、何もせず閉じる
+    if (findItemIndex(menus[dateKey] ?? [], target) >= 0) updateMenus([{ type: "remove", dateKey, target }]);
     setModalState(null);
   };
 
@@ -238,7 +250,6 @@ export default function App() {
     setModalState(null);
   };
 
-  const clearModals = (): void => { setModalState(null); setEditingRecipe(null); setViewRecipe(null); setAddToMealRecipe(null); setOpenProposalId(null); };
   // お知らせに出すのは、閉じられておらず、期間が終わっておらず、未採用の料理が残っている最新の提案
   const todayKey = getDateKey(new Date());
   const bannerProposal = proposals.find(p => p.status !== "dismissed" && p.periodEnd >= todayKey && countUnadoptedDishes(p) > 0) ?? null;
@@ -335,7 +346,7 @@ export default function App() {
       )}
       {/* CoopTabはタブ切替時もマウント維持（提案結果のsavedFlags等を保持） */}
       <View style={{ flex: 1, display: tab === "coop" ? "flex" : "none" }}>
-        <CoopTab recipes={recipes} setRecipes={setRecipes} menus={menus} updateMenus={updateMenus} />
+        <CoopTab active={tab === "coop"} recipes={recipes} setRecipes={setRecipes} menus={menus} updateMenus={updateMenus} />
       </View>
       {tab === "settings" && (
         <KeyboardAwareScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 40 }} enableOnAndroid extraScrollHeight={16}>

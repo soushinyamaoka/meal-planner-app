@@ -1,3 +1,5 @@
+import type { ItemRef } from "../utils/menuOps";
+
 export type RecipeCategory = {
   id: string;
   name: string;
@@ -164,7 +166,8 @@ export type PlanResult = {
   unused_ingredients: string[];
 };
 
-export type MenuRef = { dateKey: string; index: number };
+/** 献立の中の1品。並び順は他の端末や Muse の変更でずれるため、料理そのもの（ID、無ければ名前）で指す */
+export type MenuRef = { dateKey: string; target: ItemRef };
 
 export type WebSearchItem = {
   name: string;

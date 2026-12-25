@@ -5,6 +5,8 @@ import { getEmoji, genId } from "../utils/helpers";
 import { fetchRecipeTitle, extractRecipe } from "../api";
 import { Recipe, RecipeFormData, RecipeCategory } from "../types";
 import { s } from "../styles/appStyles";
+import { useBack } from "../hooks/useBack";
+import { DirtyRef, useDiscardGuard, useReportDirty } from "../hooks/useDiscardGuard";
 import { WebSearchRecipe } from "../components/RecipeShared";
 
 // ═══════════════════════════════════════════
@@ -26,6 +28,9 @@ type RecipesTabProps = {
 export function RecipesTab({ recipes, setRecipes, checkRecipeUsed, removeRecipe, onViewRecipe, editingRecipe, setEditingRecipe, onAddToMeal, categories, setCategories }: RecipesTabProps) {
   const [filterCatId, setFilterCatId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  // フォームを閉じる（入力があれば確認する）。Android の「戻る」も同じ
+  const { dirtyRef, guardedClose } = useDiscardGuard(() => setEditingRecipe(null));
+  useBack(editingRecipe !== null, guardedClose);
 
   const listedRecipes = recipes.filter(r => r.showInList !== false);
   const q = searchQuery.trim().toLowerCase();
@@ -48,7 +53,7 @@ export function RecipesTab({ recipes, setRecipes, checkRecipeUsed, removeRecipe,
     return (
       <KeyboardAwareScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14 }} enableOnAndroid extraScrollHeight={16}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 16 }}>
-          <TouchableOpacity style={s.formBackBtn} onPress={() => setEditingRecipe(null)}>
+          <TouchableOpacity style={s.formBackBtn} onPress={guardedClose}>
             <Text style={{ color: "#a08979", fontSize: 12 }}>← 戻る</Text>
           </TouchableOpacity>
           <Text style={{ fontSize: 16, fontWeight: "700", color: "#4a3f36" }}>{editingRecipe === "new" ? "新しいレシピ" : "レシピ編集"}</Text>
@@ -63,7 +68,8 @@ export function RecipesTab({ recipes, setRecipes, checkRecipeUsed, removeRecipe,
               else setRecipes(p => p.map(x => x.id === r.id ? { ...r, id: r.id! } as Recipe : x));
               setEditingRecipe(null);
             }}
-            onCancel={() => setEditingRecipe(null)}
+            onCancel={guardedClose}
+            dirtyRef={dirtyRef}
             checkUsed={editingRecipe !== "new" ? () => checkRecipeUsed(editingRecipe) : null}
             onDelete={editingRecipe !== "new" ? (id, keepData) => { removeRecipe(id, keepData); setEditingRecipe(null); } : null} />
         </View>
@@ -263,6 +269,7 @@ type RecipeFormFullProps = {
   recipe: RecipeFormData | null;
   onSave: (recipe: RecipeFormData) => void;
   onCancel: () => void;
+  dirtyRef: DirtyRef;
   onDelete: ((id: string, keepData: boolean) => void) | null;
   checkUsed?: (() => Promise<boolean>) | null;
   categories: RecipeCategory[];
@@ -270,13 +277,14 @@ type RecipeFormFullProps = {
   setRecipes: React.Dispatch<React.SetStateAction<Recipe[]>>;
 };
 
-function RecipeFormFull({ recipe, onSave, onCancel, onDelete, checkUsed, categories, setCategories, setRecipes }: RecipeFormFullProps) {
+function RecipeFormFull({ recipe, onSave, onCancel, dirtyRef, onDelete, checkUsed, categories, setCategories, setRecipes }: RecipeFormFullProps) {
   const [name, setName] = useState(recipe?.name || "");
   const [url, setUrl] = useState(recipe?.url || "");
   const [ingredients, setIngredients] = useState(recipe?.ingredients?.join("\n") || "");
   const [steps, setSteps] = useState(recipe?.steps?.join("\n") || "");
   const [memo, setMemo] = useState(recipe?.memo || "");
   const [selectedCatIds, setSelectedCatIds] = useState<string[]>(recipe?.categoryIds || []);
+  useReportDirty(dirtyRef, [name, url, ingredients, steps, memo, [...selectedCatIds].sort()]);
   // 削除の確認状態。keep: 一覧から外してデータを残す / delete: 物理削除する
   const [confirmDel, setConfirmDel] = useState<null | "checking" | "keep" | "delete">(null);
   const [catManagerVisible, setCatManagerVisible] = useState(false);
