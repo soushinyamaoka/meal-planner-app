@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { Household } from "../types";
 
 export type CacheCollection = "menus" | "recipes" | "categories" | "nurseryMenus";
 
@@ -119,6 +120,38 @@ export function writePendingSaves<T>(householdId: string, saves: T[]): Promise<b
     if (pendingSavesWrites.get(key) === write) pendingSavesWrites.delete(key);
   });
   return write.then(() => ok);
+}
+
+// ─── 所属グループ（圏外でも起動できるように、ログインした人ごとに覚えておく） ───────────
+const HOUSEHOLD_PREFIX = "mealplanner:household:v1";
+
+/** 招待中のメールアドレスは端末に残さない（invites は空にする） */
+export async function readStoredHousehold(uid: string): Promise<Household | null> {
+  try {
+    const value = await AsyncStorage.getItem(`${HOUSEHOLD_PREFIX}:${uid}`);
+    const parsed = value === null ? null : JSON.parse(value) as Partial<Household> | null;
+    if (!parsed || typeof parsed.id !== "string" || !parsed.id || typeof parsed.name !== "string" || !Array.isArray(parsed.members)) return null;
+    return { id: parsed.id, name: parsed.name, members: parsed.members, invites: [] };
+  } catch {
+    return null;
+  }
+}
+
+export async function writeStoredHousehold(uid: string, household: Household): Promise<void> {
+  try {
+    const { id, name, members } = household;
+    await AsyncStorage.setItem(`${HOUSEHOLD_PREFIX}:${uid}`, JSON.stringify({ id, name, members }));
+  } catch {
+    // 覚えておけなくても、次に電波のある所で開けば使える
+  }
+}
+
+export async function clearStoredHousehold(uid: string): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(`${HOUSEHOLD_PREFIX}:${uid}`);
+  } catch {
+    // 消せなくてもログアウトは続ける
+  }
 }
 
 export async function clearHouseholdCache(householdId: string): Promise<void> {

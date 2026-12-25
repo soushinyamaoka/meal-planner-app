@@ -8,7 +8,6 @@ import {
   updateDoc,
   deleteDoc,
   deleteField,
-  getDocs,
   getDocsFromServer,
   limit,
   onSnapshot,
@@ -17,7 +16,7 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
-import { db } from "../config/firebaseConfig";
+import { auth, db } from "../config/firebaseConfig";
 import { Recipe, Menus, RecipeCategory, MenuItem } from "../types";
 import { defaultRecipeCategories } from "../data/sampleData";
 import { ARCHIVE_DAYS, DAYS_AFTER, getDateKey } from "../utils/helpers";
@@ -27,6 +26,7 @@ import { MenuOp, applyMenuOps, expandSwapDays } from "../utils/menuOps";
 import { REMOVED, RecipeChanges, hasChanges, recipeChanges } from "../utils/recipeDiff";
 import { PendingSave, RecipeWrite, applyPendingRecipes, isPendingSave, toRecipeWrite } from "../utils/pendingSaves";
 import { appliedSaveRef, runSave } from "../utils/menuSave";
+import { isNetworkError, withTimeout } from "../utils/network";
 
 /** Firestoreに書き込む前に undefined のフィールドを除去する */
 function stripUndefined<T extends object>(obj: T): Partial<T> {
@@ -45,6 +45,24 @@ function toFirestoreChanges(changes: RecipeChanges): Record<string, unknown> {
 /** 圏外で送れなかった保存を送り直す間隔（電波が戻ったとき・アプリを開き直したときは待たずに送る） */
 const RETRY_MIN_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
+/** 通信を待つ上限。過ぎたら圏外として扱う */
+const TOKEN_TIMEOUT_MS = 15_000;
+const SAVE_TIMEOUT_MS = 30_000;
+const READ_TIMEOUT_MS = 15_000;
+
+/**
+ * 保存を送る前に、ログインの有効期限を確かめる（切れていれば更新する）。
+ * 期限切れのまま圏外で transaction を始めると、成功も失敗もせず止まり続けるため、ここで先に見つける。
+ */
+async function isLoginReady(): Promise<boolean> {
+  try {
+    await withTimeout(auth.currentUser?.getIdToken() ?? Promise.resolve(""), TOKEN_TIMEOUT_MS);
+    return true;
+  } catch (err) {
+    console.warn("[useFirestore] login token not ready:", (err as { code?: string } | null)?.code);
+    return false;
+  }
+}
 
 /**
  * Firestoreとmenus・recipes・categoriesをリアルタイム同期するHook
@@ -79,6 +97,8 @@ export function useFirestore(householdId: string | null) {
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryDelayRef = useRef(RETRY_MIN_MS);
   const nextSaveIdRef = useRef(0);
+  // 時間切れになった保存。止まっていた送信が後から動くことがあるので、届いた印を消さずに残し、二重を防ぐ
+  const timedOutSavesRef = useRef(new Set<string>());
   const [waitingForNetwork, setWaitingForNetwork] = useState(false);
   const pendingMenuOps = (): MenuOp[] => saveQueueRef.current.flatMap((save) => save.ops);
 
@@ -95,6 +115,14 @@ export function useFirestore(householdId: string | null) {
     retryTimerRef.current = null;
   };
 
+  // 圏外：少し待ってから送り直す
+  const scheduleRetry = (): void => {
+    setWaitingForNetwork(true);
+    const delay = retryDelayRef.current;
+    retryDelayRef.current = Math.min(delay * 2, RETRY_MAX_MS);
+    retryTimerRef.current = setTimeout(() => { retryTimerRef.current = null; void flushRef.current(); }, delay);
+  };
+
   // 未保存の保存を古い順に送る。圏外なら止めて、少し待ってから送り直す
   const flushSaves = async (): Promise<void> => {
     const hid = queueHouseholdRef.current;
@@ -104,15 +132,16 @@ export function useFirestore(householdId: string | null) {
     try {
       while (queueHouseholdRef.current === hid && saveQueueRef.current.length > 0) {
         const save = saveQueueRef.current[0];
+        const ready = await isLoginReady();
+        if (queueHouseholdRef.current !== hid) return;
+        if (!ready) { scheduleRetry(); return; }
         try {
-          await runSave(db, hid, save);
+          await withTimeout(runSave(db, hid, save), SAVE_TIMEOUT_MS);
         } catch (err: unknown) {
           if (queueHouseholdRef.current !== hid) return;
-          if ((err as { code?: string } | null)?.code === "unavailable") {
-            setWaitingForNetwork(true);
-            const delay = retryDelayRef.current;
-            retryDelayRef.current = Math.min(delay * 2, RETRY_MAX_MS);
-            retryTimerRef.current = setTimeout(() => { retryTimerRef.current = null; void flushRef.current(); }, delay);
+          if (isNetworkError(err)) {
+            if ((err as { code?: string }).code !== "unavailable") timedOutSavesRef.current.add(save.key);
+            scheduleRetry();
             return;
           }
           // 圏外以外の失敗（権限・データの不整合など）は送り直しても直らないので、外して知らせる
@@ -123,7 +152,7 @@ export function useFirestore(householdId: string | null) {
         saveQueueRef.current = saveQueueRef.current.filter((item) => item.key !== save.key);
         const persisted = writePendingSaves(hid, saveQueueRef.current);
         // 端末の未保存の一覧から外したのを書き終えてから、印を消す（先に消すと、アプリが落ちたときに送り直して二重になり得る）
-        void persisted.then((ok) => (ok ? deleteDoc(appliedSaveRef(db, hid, save.key)) : undefined)).catch(() => undefined);
+        void persisted.then((ok) => (ok && !timedOutSavesRef.current.has(save.key) ? deleteDoc(appliedSaveRef(db, hid, save.key)) : undefined)).catch(() => undefined);
         retryDelayRef.current = RETRY_MIN_MS;
         refreshMenus(hid);
       }
@@ -234,6 +263,8 @@ export function useFirestore(householdId: string | null) {
       { includeMetadataChanges: true },
       (snap) => {
         if (!active) return;
+        // 圏外で起動したときは空（や一部だけ）の結果が届く。サーバーから届くまでは端末に覚えた内容を使う
+        if (snap.metadata.fromCache && !snapshotReceived.menus) return;
         snapshotReceived.menus = true;
         const serverData: Menus = {};
         snap.docs.forEach((d) => { serverData[d.id] = (d.data().items ?? []) as MenuItem[]; });
@@ -258,6 +289,7 @@ export function useFirestore(householdId: string | null) {
       { includeMetadataChanges: true },
       (snap) => {
         if (!active) return;
+        if (snap.metadata.fromCache && !snapshotReceived.recipes) return;
         snapshotReceived.recipes = true;
         const serverRecipes = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Recipe));
         // 送れていない保存のレシピ（圏外で作った・直したもの）も、表示からは消さない
@@ -273,8 +305,10 @@ export function useFirestore(householdId: string | null) {
 
     const unsubCategories = onSnapshot(
       collection(db, `${base}/categories`),
+      { includeMetadataChanges: true },
       (snap) => {
         if (!active) return;
+        if (snap.metadata.fromCache && !snapshotReceived.categories) return;
         snapshotReceived.categories = true;
         const data = snap.docs.map((d) => ({ id: d.id, name: d.data().name as string }));
         setCategoriesLocal((prev) =>
@@ -357,6 +391,14 @@ export function useFirestore(householdId: string | null) {
     void flushRef.current();
   }, [householdId]);
 
+  /** 送れていない献立の変更が端末に残っているか（ログアウトで消える前の確認用） */
+  const hasUnsentSaves = useCallback(async (): Promise<boolean> => {
+    if (!householdId) return false;
+    if (saveQueueRef.current.length > 0) return true;
+    // 前回の分をまだ読み込んでいないときは、端末から直接確かめる
+    return queueLoadedRef.current ? false : (await readPendingSaves<unknown>(householdId)).length > 0;
+  }, [householdId]);
+
   // ─── setRecipes（React.Dispatch互換） ────────────────────────────────────────
   const setRecipes = useCallback(
     (updater: React.SetStateAction<Recipe[]>): void => {
@@ -408,21 +450,25 @@ export function useFirestore(householdId: string | null) {
 
   // ─── 過去の献立（読むだけ） ─────────────────────────────────────────────────
   // 常に同期するのは過去7日まで。それより前は「過去の献立」の画面で、月ごとにその都度読む。
+  // getDocs は圏外でも「0件で成功」になるため、必ずサーバーから読む（読めなければ失敗にする）。
   /** いちばん古い献立の日付（献立が1つも無ければ null） */
   const loadOldestMenuDate = useCallback(async (): Promise<string | null> => {
     if (!householdId) return null;
-    const snap = await getDocs(query(collection(db, `households/${householdId}/menus`), orderBy(documentId()), limit(1)));
+    const snap = await withTimeout(
+      getDocsFromServer(query(collection(db, `households/${householdId}/menus`), orderBy(documentId()), limit(1))),
+      READ_TIMEOUT_MS
+    );
     return snap.empty ? null : snap.docs[0].id;
   }, [householdId]);
 
   /** from〜to（YYYY-MM-DD、両端を含む）の献立 */
   const loadMenusInRange = useCallback(async (from: string, to: string): Promise<Menus> => {
     if (!householdId) return {};
-    const snap = await getDocs(query(
+    const snap = await withTimeout(getDocsFromServer(query(
       collection(db, `households/${householdId}/menus`),
       where(documentId(), ">=", from),
       where(documentId(), "<=", to)
-    ));
+    )), READ_TIMEOUT_MS);
     const result: Menus = {};
     snap.docs.forEach((d) => { result[d.id] = (d.data().items ?? []) as MenuItem[]; });
     return result;
@@ -498,6 +544,7 @@ export function useFirestore(householdId: string | null) {
     dismissSaveFailure,
     /** 圏外のため、献立の変更がまだサーバーに届いていない（電波が戻ると自動で送る） */
     waitingForNetwork,
+    hasUnsentSaves,
     updateMenus,
     setRecipes,
     checkRecipeUsed,

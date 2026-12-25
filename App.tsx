@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { View, Text, TouchableOpacity, SafeAreaView, ActivityIndicator, Platform, StatusBar as NativeStatusBar } from "react-native";
+import { View, Text, TouchableOpacity, SafeAreaView, ActivityIndicator, Alert, Platform, StatusBar as NativeStatusBar } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
 import { StatusBar } from "expo-status-bar";
 import { genId, getGreeting, getDateKey } from "./src/utils/helpers";
@@ -11,7 +11,7 @@ import { refOf } from "./src/utils/menuOps";
 import { useNurseryMenus } from "./src/hooks/useNurseryMenus";
 import { useMealProposals, countUnadoptedDishes } from "./src/hooks/useMealProposals";
 import { MealProposalBanner, MealProposalScreen } from "./src/components/MealProposal";
-import { clearHouseholdCache } from "./src/utils/localCache";
+import { clearHouseholdCache, clearStoredHousehold } from "./src/utils/localCache";
 import LoginScreen from "./src/screens/LoginScreen";
 import { HouseholdSetupScreen, HouseholdSettingsPanel, ApiSettingsPanel } from "./src/screens/HouseholdScreen";
 import { ExternalApiPanel } from "./src/screens/ExternalApiPanel";
@@ -47,8 +47,8 @@ function ExternalNoticeLayout({ children, feed, visible, onOpen, onClose }: {
 // ═══════════════════════════════════════════
 export default function App() {
   const { user, loading: authLoading, authLoading: signingIn, error: authError, setError: clearAuthError, signIn, signUp, resetPassword, logout } = useAuth();
-  const { household, loadingHousehold, pendingInvite, loadError: householdError, createHousehold, joinHousehold, declineInvite, inviteByEmail } = useHousehold(user);
-  const { menus, updateMenus, recipes, setRecipes, checkRecipeUsed, loadOldestMenuDate, loadMenusInRange, removeRecipe, categories, setCategories, loadingData, loadError: dataError, saveError, dismissSaveFailure, waitingForNetwork } = useFirestore(household?.id ?? null);
+  const { household, loadingHousehold, pendingInvite, loadError: householdError, retryLoad, createHousehold, joinHousehold, declineInvite, inviteByEmail } = useHousehold(user);
+  const { menus, updateMenus, recipes, setRecipes, checkRecipeUsed, loadOldestMenuDate, loadMenusInRange, removeRecipe, categories, setCategories, loadingData, loadError: dataError, saveError, dismissSaveFailure, waitingForNetwork, hasUnsentSaves } = useFirestore(household?.id ?? null);
   const { nurseryMenus, loadingNurseryMenus, nurseryMenuError } = useNurseryMenus(household?.id ?? null);
   const { proposals, proposalError, markOpened, dismissProposal, recordAdoptions } = useMealProposals(household?.id ?? null);
   const [openProposalId, setOpenProposalId] = useState<string | null>(null);
@@ -56,11 +56,20 @@ export default function App() {
   const [noticesOpen, setNoticesOpen] = useState(false);
   const openNotices = (): void => { notices.markVisibleRead(); setNoticesOpen(true); };
 
-  const handleLogout = async (): Promise<void> => {
+  const performLogout = async (): Promise<void> => {
     // ログアウトの後はこの端末へ外部連携の通知を送らない（失敗してもログアウトは続ける）
     await unregisterPush();
     if (household?.id) await clearHouseholdCache(household.id);
+    if (user) await clearStoredHousehold(user.uid);
     await logout();
+  };
+
+  const handleLogout = async (): Promise<void> => {
+    if (!(await hasUnsentSaves())) { await performLogout(); return; }
+    Alert.alert("ログアウトしますか？", "送れていない献立の変更があります。ログアウトすると消えます。", [
+      { text: "やめる", style: "cancel" },
+      { text: "ログアウトする", style: "destructive", onPress: () => { void performLogout(); } },
+    ]);
   };
 
   const [tab, setTab] = useState<"meals" | "recipes" | "coop" | "settings" | "nursery">("meals");
@@ -90,8 +99,16 @@ export default function App() {
         <Text style={{ fontSize: 32, marginBottom: 12 }}>⚠️</Text>
         <Text style={{ color: "#c0564e", fontSize: 14, textAlign: "center", marginBottom: 8 }}>{fatalError}</Text>
         <Text style={{ color: "#a08979", fontSize: 12, textAlign: "center", marginBottom: 20 }}>
-          通信状態を確認のうえ、アプリを再起動してください
+          {householdError ? "電波の届くところで、もう一度お試しください" : "通信状態を確認のうえ、アプリを再起動してください"}
         </Text>
+        {householdError && (
+          <TouchableOpacity
+            style={{ paddingVertical: 12, paddingHorizontal: 32, marginBottom: 12, backgroundColor: "#d4725c", borderRadius: 10 }}
+            onPress={retryLoad}
+          >
+            <Text style={{ color: "white", fontSize: 14, fontWeight: "600" }}>再試行</Text>
+          </TouchableOpacity>
+        )}
         <TouchableOpacity
           style={{ paddingVertical: 10, paddingHorizontal: 20, backgroundColor: "#f5ebe2", borderRadius: 10 }}
           onPress={handleLogout}

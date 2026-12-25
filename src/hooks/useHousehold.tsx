@@ -1,9 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { AppState } from "react-native";
 import {
   collection,
   doc,
   getDoc,
-  getDocs,
+  getDocFromServer,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -13,9 +14,15 @@ import {
 } from "firebase/firestore";
 import { db } from "../config/firebaseConfig";
 import { Household, HouseholdInvite, AppUser } from "../types";
+import { clearStoredHousehold, readStoredHousehold, writeStoredHousehold } from "../utils/localCache";
+import { isNetworkError, withTimeout } from "../utils/network";
 
 const USERS_COL = "users";
 const HOUSEHOLDS_COL = "households";
+/** サーバーへの確認を待つ上限と、圏外のときに確認し直す間隔 */
+const LOAD_TIMEOUT_MS = 15_000;
+const RECHECK_MS = 30_000;
+const OFFLINE_MESSAGE = "電波が届かないため、グループ情報を読み込めませんでした";
 const INVITES_COL = "invites"; // invites/{email} でリアルタイム検索可能にする
 
 type UserDoc = {
@@ -37,6 +44,15 @@ export function useHousehold(user: AppUser | null) {
   const [pendingInvite, setPendingInvite] = useState<PendingInvite | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const [reloadKey, setReloadKey] = useState(0);
+  const householdRef = useRef(household);
+  householdRef.current = household;
+  const unsubHouseholdRef = useRef<(() => void) | null>(null);
+
+  /** サーバーへの確認をやり直す（エラー画面の「再試行」） */
+  const retryLoad = (): void => setReloadKey((n) => n + 1);
+
+  // 端末に覚えたグループがあればすぐに使い（圏外でも開ける）、並行してサーバーに確かめる
   useEffect(() => {
     if (!user) {
       setHousehold(null);
@@ -46,95 +62,150 @@ export function useHousehold(user: AppUser | null) {
       return;
     }
 
-    let unsubHousehold: (() => void) | null = null;
+    let active = true;
+    let checking = false;
+    let recheckTimer: ReturnType<typeof setTimeout> | null = null;
     let unsubInvite: (() => void) | null = null;
+    // 画面に出せるグループがあるか
+    let shown = householdRef.current !== null;
 
-    const init = async () => {
-      setLoadingHousehold(true);
+    const show = (next: Household): void => {
+      shown = true;
+      setHousehold((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
       setLoadError(null);
-      try {
-        // ユーザードキュメントの確認・作成
-        const userRef = doc(db, USERS_COL, user.uid);
-        const userSnap = await getDoc(userRef);
-        if (!userSnap.exists()) {
-          await setDoc(userRef, {
-            email: user.email,
-            displayName: user.displayName,
-          } satisfies UserDoc);
-        } else {
-          // displayNameがauth側にあるがusers側にない場合は補完（signUp直後のケース）
-          const existing = userSnap.data() as UserDoc;
-          if (user.displayName && !existing.displayName) {
-            await setDoc(userRef, { displayName: user.displayName }, { merge: true });
+      setLoadingHousehold(false);
+    };
+
+    const showNone = (): void => {
+      shown = false;
+      void clearStoredHousehold(user.uid);
+      setHousehold(null);
+      setLoadError(null);
+      setLoadingHousehold(false);
+    };
+
+    const watchHousehold = (householdId: string): void => {
+      unsubHouseholdRef.current?.();
+      unsubHouseholdRef.current = onSnapshot(
+        doc(db, HOUSEHOLDS_COL, householdId),
+        { includeMetadataChanges: true },
+        (snap) => {
+          if (!active) return;
+          if (snap.exists()) {
+            const next = { id: snap.id, ...snap.data() } as Household;
+            show(next);
+            void writeStoredHousehold(user.uid, next);
+          } else if (!snap.metadata.fromCache) {
+            showNone();
+          } else if (!shown) {
+            // 圏外の「無い」は当てにならない。電波が戻ればこの監視に届く
+            setLoadError(OFFLINE_MESSAGE);
+            setLoadingHousehold(false);
           }
-        }
-
-        const userDoc = userSnap.exists() ? (userSnap.data() as UserDoc) : null;
-        const householdId = userDoc?.householdId;
-
-        // household をリアルタイム監視
-        if (householdId) {
-          const householdRef = doc(db, HOUSEHOLDS_COL, householdId);
-          unsubHousehold = onSnapshot(
-            householdRef,
-            (snap) => {
-              if (snap.exists()) {
-                setHousehold({ id: snap.id, ...snap.data() } as Household);
-              }
-              setLoadingHousehold(false);
-            },
-            (err) => {
-              console.error("[useHousehold] household snapshot error:", err);
-              setLoadError("グループ情報の取得に失敗しました");
-              setLoadingHousehold(false);
-            }
-          );
-        } else {
+        },
+        (err) => {
+          if (!active) return;
+          console.error("[useHousehold] household snapshot error:", err);
+          setLoadError("グループ情報の取得に失敗しました");
           setLoadingHousehold(false);
         }
+      );
+    };
 
-        // 招待をリアルタイム監視（グループ所属済みでも常に監視）
-        const inviteRef = doc(db, INVITES_COL, user.email);
-        unsubInvite = onSnapshot(
-          inviteRef,
-          (snap) => {
-            if (snap.exists()) {
-              setPendingInvite(snap.data() as PendingInvite);
-            } else {
-              setPendingInvite(null);
-            }
-          },
-          (err) => {
-            // 招待監視の失敗は致命的ではない（招待の検知ができないだけ）
-            console.error("[useHousehold] invite snapshot error:", err);
-          }
-        );
+    const watchInvite = (): void => {
+      // 招待をリアルタイム監視（グループ所属済みでも常に監視）
+      unsubInvite?.();
+      unsubInvite = onSnapshot(
+        doc(db, INVITES_COL, user.email),
+        (snap) => {
+          setPendingInvite(snap.exists() ? (snap.data() as PendingInvite) : null);
+        },
+        (err) => {
+          // 招待監視の失敗は致命的ではない（招待の検知ができないだけ）
+          console.error("[useHousehold] invite snapshot error:", err);
+        }
+      );
+    };
+
+    const checkServer = async (): Promise<void> => {
+      if (checking) return;
+      checking = true;
+      if (recheckTimer !== null) clearTimeout(recheckTimer);
+      recheckTimer = null;
+      try {
+        // ユーザードキュメントの確認・作成（圏外の空の結果で「未所属」と決めないよう、サーバーから読む）
+        const userRef = doc(db, USERS_COL, user.uid);
+        const userSnap = await withTimeout(getDocFromServer(userRef), LOAD_TIMEOUT_MS);
+        if (!active) return;
+        const userDoc = userSnap.exists() ? (userSnap.data() as UserDoc) : null;
+        if (!userDoc) {
+          await withTimeout(setDoc(userRef, {
+            email: user.email,
+            displayName: user.displayName,
+          } satisfies UserDoc), LOAD_TIMEOUT_MS);
+        } else if (user.displayName && !userDoc.displayName) {
+          // displayNameがauth側にあるがusers側にない場合は補完（signUp直後のケース）
+          await withTimeout(setDoc(userRef, { displayName: user.displayName }, { merge: true }), LOAD_TIMEOUT_MS);
+        }
+        if (!active) return;
+
+        if (userDoc?.householdId) watchHousehold(userDoc.householdId);
+        else showNone();
+        watchInvite();
       } catch (e) {
+        if (!active) return;
+        if (isNetworkError(e)) {
+          // 覚えたグループで使い続け、電波が戻るまで確認し直す
+          if (!shown) { setLoadError(OFFLINE_MESSAGE); setLoadingHousehold(false); }
+          recheckTimer = setTimeout(() => { void checkServer(); }, RECHECK_MS);
+          return;
+        }
         console.error("[useHousehold] init failed:", e);
         setLoadError("初期化に失敗しました: " + (e instanceof Error ? e.message : String(e)));
         setLoadingHousehold(false);
+      } finally {
+        checking = false;
       }
     };
 
-    init();
+    setLoadError(null);
+    if (!shown) setLoadingHousehold(true);
+    void (async () => {
+      const stored = shown ? null : await readStoredHousehold(user.uid);
+      if (!active) return;
+      if (stored) show(stored);
+      await checkServer();
+    })();
+
+    // アプリを開き直したら、待たずに確認する
+    const appState = AppState.addEventListener("change", (state) => {
+      if (state === "active" && recheckTimer !== null) void checkServer();
+    });
+
     return () => {
-      unsubHousehold?.();
+      active = false;
+      if (recheckTimer !== null) clearTimeout(recheckTimer);
+      appState.remove();
+      unsubHouseholdRef.current?.();
+      unsubHouseholdRef.current = null;
       unsubInvite?.();
     };
-  }, [user]);
+  }, [user, reloadKey]);
 
   /** 新しいhouseholdを作成 */
   const createHousehold = async (name: string): Promise<void> => {
     if (!user) return;
-    const householdRef = doc(collection(db, HOUSEHOLDS_COL));
+    const newRef = doc(collection(db, HOUSEHOLDS_COL));
     const newHousehold: Omit<Household, "id"> = {
       name,
       members: [user.uid],
       invites: [],
     };
-    await setDoc(householdRef, newHousehold);
-    await setDoc(doc(db, USERS_COL, user.uid), { householdId: householdRef.id }, { merge: true });
-    setHousehold({ id: householdRef.id, ...newHousehold });
+    await setDoc(newRef, newHousehold);
+    await setDoc(doc(db, USERS_COL, user.uid), { householdId: newRef.id }, { merge: true });
+    const created = { id: newRef.id, ...newHousehold };
+    await writeStoredHousehold(user.uid, created);
+    setHousehold(created);
   };
 
   /** 招待を承認してhouseholdに参加（既存グループから移動） */
@@ -161,6 +232,10 @@ export function useHousehold(user: AppUser | null) {
     // 3. ユーザードキュメントを新グループに更新
     await setDoc(doc(db, USERS_COL, user.uid), { householdId: invite.householdId }, { merge: true });
 
+    // 旧グループの監視を止める（脱退すると読めなくなり、エラー画面になるため）
+    unsubHouseholdRef.current?.();
+    unsubHouseholdRef.current = null;
+
     // 4. 旧グループから脱退（失敗しても新グループには所属済みなので致命的ではない）
     if (household && household.id !== invite.householdId) {
       try {
@@ -183,12 +258,15 @@ export function useHousehold(user: AppUser | null) {
     const mergedMembers = newHouseholdData.members.includes(user.uid)
       ? newHouseholdData.members
       : [...newHouseholdData.members, user.uid];
-    setHousehold({
+    const joined: Household = {
       ...newHouseholdData,
       members: mergedMembers,
       invites: myInvite ? newHouseholdData.invites.filter((inv) => inv !== myInvite) : newHouseholdData.invites,
-    });
+    };
+    await writeStoredHousehold(user.uid, joined);
+    setHousehold(joined);
     setPendingInvite(null);
+    retryLoad(); // 新しいグループを監視し直す
   };
 
   /** 招待を拒否 */
@@ -261,6 +339,7 @@ export function useHousehold(user: AppUser | null) {
     loadingHousehold,
     pendingInvite,
     loadError,
+    retryLoad,
     createHousehold,
     joinHousehold,
     declineInvite,

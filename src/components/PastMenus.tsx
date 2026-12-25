@@ -44,17 +44,19 @@ export function PastMenus({ menus, recipes, loadOldestMenuDate, loadMenusInRange
   const [loaded, setLoaded] = useState<Record<string, Menus>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [monthsFailed, setMonthsFailed] = useState(false);
   const monthBarRef = useRef<ScrollViewInstance>(null);
 
   const loadMonths = async (): Promise<void> => {
-    setError(null);
+    setMonthsFailed(false);
     try {
       const oldest = await loadOldestMenuDate();
       const first = oldest && oldest.slice(0, 7) < currentMonth ? oldest.slice(0, 7) : currentMonth;
       setMonths(monthsBetween(first, currentMonth));
     } catch (e) {
       console.error("[PastMenus] oldest month failed:", e);
-      setMonths([currentMonth]);
+      setMonths((prev) => prev ?? [currentMonth]);
+      setMonthsFailed(true);
     }
   };
 
@@ -70,6 +72,11 @@ export function PastMenus({ menus, recipes, loadOldestMenuDate, loadMenusInRange
     } finally {
       setLoading(false);
     }
+  };
+
+  const retry = (): void => {
+    if (monthsFailed) void loadMonths();
+    if (!loaded[selectedMonth]) void loadMonth(selectedMonth);
   };
 
   useEffect(() => { void loadMonths(); }, []);
@@ -119,7 +126,7 @@ export function PastMenus({ menus, recipes, loadOldestMenuDate, loadMenusInRange
         ) : error && !loaded[selectedMonth] ? (
           <View style={{ alignItems: "center", gap: 12, padding: 24 }}>
             <Text style={{ color: "#c0564e", textAlign: "center" }}>{error}</Text>
-            <TouchableOpacity onPress={() => void loadMonth(selectedMonth)} style={{ padding: 10, backgroundColor: "#a08979", borderRadius: 8 }}>
+            <TouchableOpacity onPress={retry} style={{ padding: 10, backgroundColor: "#a08979", borderRadius: 8 }}>
               <Text style={{ color: "white" }}>再試行</Text>
             </TouchableOpacity>
           </View>

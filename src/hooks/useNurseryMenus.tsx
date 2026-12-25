@@ -73,8 +73,11 @@ export function useNurseryMenus(householdId: string | null) {
 
     const unsub = onSnapshot(
       nurseryMenusQuery,
+      { includeMetadataChanges: true },
       (snap) => {
         if (!active) return;
+        // 圏外で起動したときの空の結果で、端末に覚えた内容を消さない
+        if (snap.metadata.fromCache && !snapshotReceived) return;
         snapshotReceived = true;
         const data: NurseryMenus = {};
         snap.docs.forEach((d) => {
