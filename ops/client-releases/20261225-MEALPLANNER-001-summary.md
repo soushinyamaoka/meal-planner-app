@@ -64,4 +64,4 @@ server_change_notice: なし（クライアントのみ。サーバー・API・F
 | default | `59f32c19-f8ee-478b-83a2-b8447a9c566d` | `01a2abfd-0377-7abe-bad3-d1346827aa51` | `01a2abfd-0377-793c-86c2-43804b87cb69` | `exposdk:58.0.0` |
 
 - `default` は、`eas update` が Expo への接続の切断（ECONNRESET）で3回失敗したため、配信済みの android-internal の update group を `eas update:republish --destination-channel default` で複製した。中身は同じ。両channelとも、この配信が最新になっていることを `eas channel:view` で確かめた。
-- 端末確認: 未実施。
+- 端末確認（2026-12-25、app owner、実機1台）: OK。上の6項目を確認し、問題なし。
